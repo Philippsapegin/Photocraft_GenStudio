@@ -6,6 +6,7 @@ import time
 from . import control
 from .lifecycle import http_json
 from .transport import poll
+from .settings import for_tool
 
 
 def generate(folder, settings, body, emit, *, configure=None, request=http_json, interval=0.2):
@@ -31,7 +32,7 @@ def generate(folder, settings, body, emit, *, configure=None, request=http_json,
                 result = poll(route + "/result",request=request,cancelled=cancelled,pause=time.sleep,timeout=30)
                 images = result.get("images", [])
                 from .comfy_workflow import enabled
-                custom = enabled(settings)
+                custom = enabled(for_tool(settings, "studio"))
                 if not 1 <= len(images) <= 8 or not custom and len(images) != body.get("batch", 1):
                     raise RuntimeError("The engine returned an incomplete batch.")
                 for index, image in enumerate(images):

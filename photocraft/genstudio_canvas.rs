@@ -329,9 +329,10 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, p: &Value) -> Option<Result<Value
             }
             let mut settings=app.session.prefs().gen_studio.clone();
             if let Some(mode)=p.get("mode") {settings.studio_mode=mode.as_str().ok_or("Workflow mode must be text")?.into();}
-            if let Some(path)=p.get("path") {settings.studio_workflow=path.as_str().ok_or("Workflow path must be text")?.into();}
-            if settings.studio_mode=="workflow" && settings.engine!=photocraft_engine::genstudio::Engine::Comfy {
-                return Err("Choose ComfyUI in Preferences > GenGate Settings to use workflows".into());
+            if let Some(path)=p.get("path") {settings.studio_workflow=path.as_str().ok_or("Workflow path must be text")?.into();settings.studio_workflow_source="file".into();}
+            if let Some(source)=p.get("source") {settings.studio_workflow_source=source.as_str().ok_or("Workflow source must be text")?.into();}
+            if settings.studio_mode=="workflow" && !settings.workflow_mode() {
+                return Err("Choose ComfyUI Gate for Studio in Preferences > GenGate Settings".into());
             }
             settings.validate()?;
             app.run("genstudio.engine.configure",serde_json::to_value(settings).map_err(err)?)
@@ -339,7 +340,7 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, p: &Value) -> Option<Result<Value
     }
     if id=="genstudio.studio.workflow.browse" {
         let settings=&app.session.prefs().gen_studio;
-        if settings.engine!=photocraft_engine::genstudio::Engine::Comfy {return Some(Err("Choose the ComfyUI engine in GenGate Settings".into()));}
+        if !settings.workflow_mode() {return Some(Err("Choose ComfyUI Gate for Studio in GenGate Settings".into()));}
         let initial_dir=if settings.studio_workflow.is_empty(){Some(std::path::Path::new(&settings.comfy_dir).join("user/default/workflows").to_string_lossy().into_owned())}
             else {std::path::Path::new(&settings.studio_workflow).parent().map(|p|p.to_string_lossy().into_owned())};
         return Some(app.ask_file(crate::file_dialog::FileDialogRequest::Open{multiple:false,initial_dir,extensions:Some(vec!["json".into()])},|app,answer|{
@@ -502,12 +503,12 @@ fn apply_layer(app: &mut PhotocraftApp, target: Slot, restore: bool, result: &Va
             app.session.edit_prefs(|p|p.gen_studio.model=model.into());
         }
         if let Some(path)=result["generation"]["workflow"]["path"].as_str().filter(|v|v.len()<=4096 && !v.contains('\0')) {
-            app.session.edit_prefs(|p|{p.gen_studio.engine=photocraft_engine::genstudio::Engine::Comfy;p.gen_studio.studio_mode="workflow".into();p.gen_studio.studio_workflow=path.into();});
+            app.session.edit_prefs(|p|{p.gen_studio.studio_engine=Some(photocraft_engine::genstudio::Engine::ComfyGate);p.gen_studio.studio_mode="workflow".into();p.gen_studio.studio_workflow=path.into();p.gen_studio.studio_workflow_source=if path.is_empty(){"active"}else{"file"}.into();});
         } else if result["generation"].is_object() {
             let engine=result["generation"].get("engine").cloned().filter(|v|!v.is_null())
                 .map(serde_json::from_value::<photocraft_engine::genstudio::Engine>).transpose().map_err(err)?
                 .unwrap_or(photocraft_engine::genstudio::Engine::Direct);
-            app.session.edit_prefs(|p|{p.gen_studio.engine=engine;p.gen_studio.studio_mode="preset".into();});
+            app.session.edit_prefs(|p|{p.gen_studio.studio_engine=Some(engine);p.gen_studio.studio_mode="preset".into();});
         }
         for slot in app.studio.extras.iter_mut(){*slot=None;}
         app.studio.loading.retain(|slot,_|*slot==target);
@@ -718,16 +719,18 @@ fn accent_label(tokens: &crate::theme::Tokens) -> egui::Color32 {
 
 pub fn workflow_controls(app:&mut PhotocraftApp,ui:&mut egui::Ui)->Vec<(&'static str,Value)>{
     let settings=app.session.prefs().gen_studio.clone();
-    let available=settings.engine==photocraft_engine::genstudio::Engine::Comfy;
-    let mut info=json!({"mode":if available{"workflow"}else{"preset"},"path":"","available":available,"active":available});
+    let available=settings.workflow_mode();
+    let active = settings.studio_workflow_source == "active";
+    let mut info=json!({"mode":if available{"workflow"}else{"preset"},"path":if active {""}else{&settings.studio_workflow},"available":available,"active":available && active});
+    let mut actions=Vec::new();
     if available {
-        let button=ui.add_sized([ui.available_width(),26.0],egui::Button::new("Active workflow in ComfyUI").truncate())
-            .on_hover_text("Generate uses the currently open ComfyUI graph, including unsaved changes. Click to open ComfyUI.");
+        let label=if active {"Active workflow in ComfyUI".to_owned()} else {std::path::Path::new(&settings.studio_workflow).file_name().and_then(|v|v.to_str()).unwrap_or("workflow goes here").to_owned()};
+        let button=ui.add_sized([ui.available_width(),26.0],egui::Button::new(label).truncate());
         info["open"]=rect_json(button.rect);
-        if button.clicked(){ui.ctx().open_url(egui::OpenUrl::new_tab(&settings.comfy_url));}
+        if button.clicked(){if active {ui.ctx().open_url(egui::OpenUrl::new_tab(&settings.comfy_url));} else {actions.push(("genstudio.studio.workflow.browse",json!({})));}}
     }
     app.studio.workflow_controls=info;
-    Vec::new()
+    actions
 }
 
 fn generation_blocker(workflow: bool, model: ModelSpec, prompt: &str, references: usize, loading: bool, running: bool) -> Option<&'static str> {
@@ -1142,7 +1145,7 @@ mod tests {
         assert!(!h.get_by_label("Generate").accesskit_node().is_disabled(), "text-to-image needs no source");
         h.state_mut().session.edit_prefs(|p| {
             p.gen_studio.model = "fibo-2-edit-turbo".into();
-            p.gen_studio.engine = photocraft_engine::genstudio::Engine::Comfy;
+            p.gen_studio.engine = photocraft_engine::genstudio::Engine::ComfyGate;
         });
         h.state_mut().ui.gen_studio.workspace.prompt.clear();
         h.run_steps(6);
@@ -1210,7 +1213,7 @@ mod tests {
         // 1200,250 desktop pixels -> 0,66.67 palette points, beyond the root window.
         input.events.push(egui::Event::PointerMoved(pos2(1100.0,150.0)));
         let ctx=egui::Context::default();
-        let _=ctx.run_ui(input,|ui|assert!(layer_drop(&mut app,ui.ctx(),document,layer)));
+        ctx.run_ui(input,|ui|assert!(layer_drop(&mut app,ui.ctx(),document,layer))).textures_delta.clear();
         for _ in 0..100 {
             tick(&mut app,&ctx);
             if app.studio.main.is_some(){break;}
@@ -1299,14 +1302,15 @@ mod tests {
         use photocraft_engine::genstudio::Engine;
         let image=Image::from_u8(8,8,photocraft_codecs::ChannelLayout::Rgba,[20,80,120,255].repeat(64)).unwrap();
         let mut app=fixture();
-        for engine in [Some("direct"),None,Some("comfy")] {
+        for (engine,path) in [(Some("direct"),None),(None,None),(Some("comfyPython"),None),(Some("comfy"),Some("workflow.json")),(Some("comfy"),Some(""))] {
             app.studio.loading.insert(Slot::Main,1);
-            app.session.edit_prefs(|p|p.gen_studio.engine=Engine::Comfy);
-            let workflow=if engine==Some("comfy") {json!({"path":"workflow.json","sha256":"f".repeat(64)})} else {Value::Null};
+            app.session.edit_prefs(|p|p.gen_studio.engine=Engine::ComfyGate);
+            let workflow=path.map_or(Value::Null,|path|json!({"path":path,"sha256":"f".repeat(64)}));
             let result=json!({"image":core::encoded(&image).unwrap(),"prompt":"Saved prompt","name":"Layer",
                 "generation":{"engine":engine,"model":"qwen-image-2.1-turbo","negative_prompt":"text","width":768,"height":512,"seed":42,"workflow":workflow,"loras":[]}});
             apply_layer(&mut app,Slot::Main,true,&result,1).unwrap();
-            assert_eq!(app.session.prefs().gen_studio.engine,if engine==Some("comfy") {Engine::Comfy} else {Engine::Direct});
+            assert_eq!(app.session.prefs().gen_studio.engine_for("studio"),if engine==Some("comfy") {Engine::ComfyGate} else if engine==Some("comfyPython") {Engine::ComfyPython} else {Engine::Direct});
+            if engine==Some("comfy") {assert_eq!(app.session.prefs().gen_studio.studio_workflow_source,if path==Some(""){"active"}else{"file"});}
             assert_eq!(app.ui.gen_studio.workspace.seed,Some(42));
             assert_eq!(app.ui.gen_studio.workspace.custom_size,Some([768,512]));
             assert_eq!(app.ui.gen_studio.workspace.prompt,"Saved prompt");
@@ -1334,9 +1338,10 @@ mod tests {
     #[test]
     fn custom_dialog_opens_saves_and_reopens_without_changing_size_on_cancel() {
         use egui_kittest::kittest::Queryable;
+        let app = fixture();
         let mut h=egui_kittest::Harness::builder().with_size(vec2(1200.0,800.0)).wgpu().build_ui_state(|ui,app:&mut PhotocraftApp| {
             if ui.ctx().fonts(|f|f.families().contains(&egui::FontFamily::Name("medium".into()))) {show(app,ui);}
-        },fixture());
+        },app);
         PhotocraftApp::setup_context(&h.ctx,crate::theme::ThemeKind::Studio);h.run_steps(5);
         h.get_by_label("Aspect ratio").click();h.run_steps(3);
         h.get_by_label("Custom").scroll_to_me();h.run_steps(3);
@@ -1437,6 +1442,7 @@ mod tests {
         }
         for theme in crate::theme::ThemeKind::ALL {
             let mut ready = false;
+            let app = fixture();
             let mut h = egui_kittest::Harness::builder().with_size(vec2(720.0, 460.0)).wgpu().build_ui_state(
                 move |ui, app: &mut PhotocraftApp| {
                     if !ready {
@@ -1446,7 +1452,7 @@ mod tests {
                     }
                     show(app, ui);
                 },
-                fixture(),
+                app,
             );
             h.run_steps(5);
             let small_main = h.state().studio.rects[0].1;

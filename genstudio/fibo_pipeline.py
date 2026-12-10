@@ -15,7 +15,8 @@ CORE = ROOT / '.runtime/fibo-core'
 class FiboPipeline:
     model_id = FIBO
 
-    def __init__(self, models, text_encoder='', vae='', *, components=None):
+    def __init__(self, models, text_encoder='', vae='', *, components=None, core=None):
+        self.core = Path(core) if core is not None else CORE
         self.models = Path(models)
         self.components = validate_components(components if components is not None else {'textEncoder': text_encoder, 'vae': vae})
         self.text_encoder, self.vae = self.components['textEncoder'], self.components['vae']
@@ -27,9 +28,9 @@ class FiboPipeline:
                     if importlib.util.find_spec(name) is None]
         if sys.version_info < (3, 12):
             problems.append('FIBO 2 Direct requires Python 3.12 or newer.')
-        if not (CORE / 'comfy/text_encoders/fibo2.py').is_file():
-            problems.append('FIBO 2 Direct library is missing. Run scripts/Setup-Direct.ps1.')
-        versions = {d.metadata['Name'].lower(): d.version for d in importlib.metadata.distributions(path=[str(CORE / 'deps')])}
+        if not (self.core / 'comfy/text_encoders/fibo2.py').is_file():
+            problems.append('The selected Comfy library does not support FIBO 2. Update ComfyUI.')
+        versions = {d.metadata['Name'].lower(): d.version for d in importlib.metadata.distributions(path=[str(self.core / 'deps')])} if self.core == CORE else {}
         for name, minimum in (('comfy-kitchen', (0, 2, 40)), ('comfy-aimdo', (0, 6, 0))):
             try:
                 version = versions.get(name) or importlib.metadata.version(name)
@@ -41,6 +42,8 @@ class FiboPipeline:
             resolve_components(self.models, self.components, FIBO)
         except (ValueError, OSError) as error:
             problems.append(str(error))
+        if self.core != CORE:
+            problems = [message.replace("Run scripts/Setup-Direct.ps1.", "Update the selected ComfyUI environment.").replace("Direct requires", "ComfyUI requires") for message in problems]
         return problems
 
     def load(self, progress):
@@ -50,7 +53,7 @@ class FiboPipeline:
         if problems:
             raise RuntimeError('\n'.join(problems))
         files = resolve_components(self.models, self.components, FIBO)
-        sd, _ = import_core(core=CORE)
+        sd, _ = import_core(core=self.core)
         import comfy.utils
         progress('Loading FIBO 2.0 Edit Turbo components...')
         model = sd.load_diffusion_model(files['diffusion_model']['path'], disable_dynamic=True)

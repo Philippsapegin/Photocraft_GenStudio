@@ -17,7 +17,7 @@ sys.path.insert(0,str(ROOT))
 sys.path.insert(0,str(ROOT/"scripts"))
 from genstudio.settings import defaults
 from genstudio.segmentation_models import WHEEL,CLIP
-from photocraft_engine_smoke import MCP
+from photocraft_engine_smoke import MCP, validation_env, validation_profile
 
 
 def fixture(folder):
@@ -70,8 +70,8 @@ def main():
     profile=folder/"Profile";profile.mkdir()
     settings=dict(defaults(),engine="comfy",runtimeRoot=str(runtime),modelsDir=str(folder/"models"),
                   directStartup="off",comfyStartup="off",segmentation={"enabled":True,"detector":"yolov8s-worldv2","segmenter":"sam3","python":str(runtime/".venv/Scripts/python.exe")})
-    (profile/"preferences.json").write_text(json.dumps({"genStudio":settings,"interface":{"language":"en"},"dialogs":{"photoshopShortcuts":{"imported":False}}}),encoding="utf-8")
-    env=os.environ.copy();env.update(PHOTOCRAFT_CONFIG_DIR=str(profile),CUDA_VISIBLE_DEVICES="")
+    validation_profile(profile, settings)
+    env=validation_env(profile);env["CUDA_VISIBLE_DEVICES"]=""
     for key in ("GENSTUDIO_NO_PROCESS","GENGATE_NO_INFERENCE"):env.pop(key,None)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
@@ -108,8 +108,9 @@ def main():
                 mcp.run("edit.undo");assert not inspect()["hasSelection"]
                 mcp.run("edit.redo");assert inspect()["selectionBounds"]==[30,20,60,40]
                 mcp.run("select.sky");assert inspect()["selectionBounds"]==[0,0,120,26]
-                mcp.run("select.object",{"rect":[10,10,40,40],"aiSelect":True})
-                assert inspect()["selectionBounds"]==[20,20,20,20]
+                detected = mcp.run("select.object",{"rect":[10,10,40,40],"aiSelect":True})
+                bounds = inspect()["selectionBounds"]
+                assert bounds == [20,20,20,20], (depth, bounds, detected)
                 mcp.run("select.object",{"rect":[30,10,40,40],"aiSelect":True,"mode":"add"})
                 assert inspect()["selectionBounds"]==[20,20,40,20]
                 mcp.run("select.object",{"rect":[10,10,40,40],"aiSelect":True,"mode":"subtract"})
@@ -121,8 +122,11 @@ def main():
                 control("ui.pointer",{"events":[{"kind":"down","x":15,"y":15},{"kind":"up","x":15,"y":15}]})
                 assert inspect()["selectionBounds"]==before
                 control("ui.pointer",{"events":[{"kind":"down","x":10,"y":10},{"kind":"move","x":50,"y":50},{"kind":"up","x":50,"y":50}]})
-                until(lambda:not any(j["state"]=="running" for j in mcp.run("jobs.list")["jobs"]))
-                assert inspect()["selectionBounds"]==[20,20,20,20]
+                try:
+                    until(lambda: inspect()["selectionBounds"] == [20,20,20,20], timeout=15)
+                except TimeoutError:
+                    ui = control("ui.inspect")
+                    raise AssertionError((depth, inspect()["selectionBounds"], ui["status"], ui.get("tool"))) from None
                 mcp.run("layer.removeBackground")
                 assert inspect()["layers"][0]["hasMask"] and not inspect()["hasSelection"]
                 mcp.run("edit.undo");assert not inspect()["layers"][0]["hasMask"]

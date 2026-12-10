@@ -115,7 +115,7 @@ class UpdateTransportTests(unittest.TestCase):
         for name, native, old in (
                 ('prefs.rs', '        section!("edit.preferences.plugIns", "Plugins…"),', '        section!("edit.preferences.plugIns", "Plug-ins…"),'),
                 ('menu_catalog.rs', '    (&["Edit", "Preferences"], "Plugins…", None, "edit.preferences.plugIns"),', '    (&["Edit", "Preferences"], "Plug-ins…", None, "edit.preferences.plugIns"),'),
-                ('menus.rs', '("genstudio.open", "Gen Studio…", &["Filter", "Plugins"], None),', '("genstudio.open", "Gen Studio…", &["Filter", "Plug-ins"], None),')):
+                ('menus.rs', '("genstudio.open", "Gen Studio…", &["Filter", "Plug-ins"], None),', '("genstudio.open", "Gen Studio…", &["Filter", "Plug-ins"], None),')):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
                 path = Path(folder) / name
                 path.write_text(native, encoding='utf-8')

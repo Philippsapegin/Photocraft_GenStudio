@@ -385,5 +385,203 @@
       "size": 118427648,
       "upgradeCode": "{D9660F32-2D0A-4ABE-B73D-17BE25F1542C}"
     }
+  },
+  "0.24.4": {
+    "upstream": "62a9c809db93892fd8307ff9d35264e18452db34",
+    "archive": "https://github.com/storytold/photocraft/releases/download/v0.24.4/photocraft-0.24.4-windows-x64-portable.zip",
+    "archiveSha256": "b10ca07faff8d8440e77485ff96b8916c66fc84d09c518c491e388e57fdd6d1f",
+    "files": {
+      "photocraft.exe": "17593d44891bbdc0fa3e0066e44cfe15cdbb33d5859ab3d8e3bd0088b8c8da0b",
+      "photocraft-cli.exe": "9925e62c0cd61b67cd63f167a4fa6f46964c26111d9a5121d064f3455f7c6d70"
+    },
+    "portableFiles": {
+      "ATTRIBUTION.md": {
+        "sha256": "560255ffabc81a5be17ed2caddbedeb00b63e80dcba697b87ad53b6022e7ec9d",
+        "size": 26484
+      },
+      "LICENSE-APACHE": {
+        "sha256": "eb3d7b5485466acbd81f2b496f595ab637d2792e268206b27d99e793bdb67549",
+        "size": 10351
+      },
+      "LICENSE-MIT": {
+        "sha256": "77c414bd870a0cc1a5ec06e7aeae0d379713d1d5d2d38e8d0903002e4d572537",
+        "size": 1123
+      },
+      "NOTICE": {
+        "sha256": "6a965859360653192c3fb767cbe89d48c75c2ad1a388cca6fd8cad1d73da8f87",
+        "size": 15805
+      },
+      "OFL-biz-ud-mincho.txt": {
+        "sha256": "9c244a5edd2525aa4aa43dd714d7de00f3b3591a522d82d724db3644b5a95568",
+        "size": 4501
+      },
+      "OFL-biz-ud-pgothic.txt": {
+        "sha256": "062c81ae55b5ddd56c08331c8fe86598c1ef7f4453560c74706427a008b68534",
+        "size": 4501
+      },
+      "OFL-caladea.txt": {
+        "sha256": "550662cfab859a4df4c739b8d2c589fa781bdb295fa0d1cc4cb07d600e366380",
+        "size": 4486
+      },
+      "OFL-carlito.txt": {
+        "sha256": "0fb802dc9a710a8d1878a0fdc7fc562f9da2e7576d629e3a1ed735addefb7e6c",
+        "size": 4518
+      },
+      "OFL-inter.txt": {
+        "sha256": "b3195af0fb14368d1b3b10fb9d3fe503b7163ea083859d2ee553bc74da07c320",
+        "size": 4472
+      },
+      "OFL-lato.txt": {
+        "sha256": "14b8609fd8281cb961730de7d3b2964dcc6e0e395e759b1422e52e39a0fdc6b2",
+        "size": 4500
+      },
+      "OFL-liberation-mono.txt": {
+        "sha256": "1cfc9eab5a504c8d3496a2dd8f3efc7c5367e0910a038d9e678659473953c76a",
+        "size": 4516
+      },
+      "OFL-liberation-sans.txt": {
+        "sha256": "1cfc9eab5a504c8d3496a2dd8f3efc7c5367e0910a038d9e678659473953c76a",
+        "size": 4516
+      },
+      "OFL-liberation-serif.txt": {
+        "sha256": "1cfc9eab5a504c8d3496a2dd8f3efc7c5367e0910a038d9e678659473953c76a",
+        "size": 4516
+      },
+      "OFL-lxgw-wenkai-lite.txt": {
+        "sha256": "7752fbb4e6c855f73a57a30caac80f583115658c656e11383d741571ddfa8882",
+        "size": 5270
+      },
+      "OFL-merriweather.txt": {
+        "sha256": "792157d2eb74bfdce18e545570948f4e3018106e1e339ddcb565d47e313d2521",
+        "size": 4530
+      },
+      "OFL-montserrat.txt": {
+        "sha256": "41cbef8d8a37b9e58a3c613a8958014bfc58801569c40211dfb251f600c6d718",
+        "size": 4492
+      },
+      "OFL-nanum-gothic.txt": {
+        "sha256": "6bca0c1a8c713fa5e703c5427a273ea736181c558312962569c28b4cb390fee3",
+        "size": 4630
+      },
+      "OFL-noto-sans-arabic.txt": {
+        "sha256": "3b7e321615e412e5fbb9eab5bf1c0a4cb84c732d3d5a9e9e3822972d5fb70b97",
+        "size": 4475
+      },
+      "OFL-noto-sans-bengali.txt": {
+        "sha256": "c7c641f2b8bc47cecc96e3a7c3ba44c098d4d31505b42aa09f2a3f25de57c448",
+        "size": 4476
+      },
+      "OFL-noto-sans-cjk-sc.txt": {
+        "sha256": "88f117575237307bdd86a17ef15e21790fc9a662fe4dfb103ca1ca077f0d9982",
+        "size": 4393
+      },
+      "OFL-noto-sans-devanagari.txt": {
+        "sha256": "41221cfdd268fa8e338829cccec0526e0200a0ce9e0bc3c627254c12a99d3a98",
+        "size": 4479
+      },
+      "OFL-noto-sans-georgian.txt": {
+        "sha256": "2c9d69cc13d29394783a99d12a823fd6bc4b2069e6ce795a5515ae187e858da7",
+        "size": 4477
+      },
+      "OFL-noto-sans-gujarati.txt": {
+        "sha256": "6873661146da1beb97a378ed3e3a509ebb6f65fcd095655eeff2f60d591c0bdc",
+        "size": 4477
+      },
+      "OFL-noto-sans-gurmukhi.txt": {
+        "sha256": "913bb62073cec207e71c3735cf40d3d034d4e3756f54493bfd2182ae29d634ce",
+        "size": 4477
+      },
+      "OFL-noto-sans-hebrew.txt": {
+        "sha256": "1acb8a4cf8e3d441eb573174faab52139071fee5cfa5e3e3f148becf90a54631",
+        "size": 4475
+      },
+      "OFL-noto-sans-kannada.txt": {
+        "sha256": "fcb1a0a14352eb3afb14f26457c36842e9c2ddcd76a5be1151e44e16c0c7956e",
+        "size": 4476
+      },
+      "OFL-noto-sans-malayalam.txt": {
+        "sha256": "9526d417125acbf664f39a70ef0cba12a04f4ec73802d96d34c97af62990b386",
+        "size": 4478
+      },
+      "OFL-noto-sans-oriya.txt": {
+        "sha256": "fe17b9f037f58c30c54a7a7850b27f0e9b0f948a6b4460028df3d23e1a09894a",
+        "size": 4474
+      },
+      "OFL-noto-sans-symbols-2.txt": {
+        "sha256": "dee1e0758c6ce86a7aee4aa812387de573fbe1b9a78bfc8332515fac2762aba5",
+        "size": 4476
+      },
+      "OFL-noto-sans-symbols.txt": {
+        "sha256": "dee1e0758c6ce86a7aee4aa812387de573fbe1b9a78bfc8332515fac2762aba5",
+        "size": 4476
+      },
+      "OFL-noto-sans-tamil.txt": {
+        "sha256": "0e968b3ccaad38335875e7bd11bd470c77632303f8fe15b739c0d548c04571d5",
+        "size": 4474
+      },
+      "OFL-noto-sans-telugu.txt": {
+        "sha256": "7f1924eb2376e2d8d143993928a8c73b732dfcfcafebcd695e3b8f8538b5b639",
+        "size": 4475
+      },
+      "OFL-noto-sans-thai.txt": {
+        "sha256": "0e4067898723c9acddf967edda99a5ed2088cd857a8e9949084f609358efe38a",
+        "size": 4473
+      },
+      "OFL-nunito-sans.txt": {
+        "sha256": "f22dcf7224df30722ce6c3257c33a9ea965d8a523cac976e9c5ac02eb59920a1",
+        "size": 4486
+      },
+      "OFL-open-sans.txt": {
+        "sha256": "f64b1e99565d9511bf78e1f9c525c1f33cb7a8375e5f67a406866d37b99d8781",
+        "size": 4481
+      },
+      "OFL-playfair-display.txt": {
+        "sha256": "ffdcfcc83d9335ec5c0bcf7ba2b2cbfbaade71571949fd8e529f914d7045dd4c",
+        "size": 4542
+      },
+      "OFL-poppins.txt": {
+        "sha256": "8975bebde6506cc6d42e8f81b0c7c5a7a31e8d24128681a96c216340669ea9c6",
+        "size": 4478
+      },
+      "OFL-roboto.txt": {
+        "sha256": "7d96701533d059cfd4191a85ecfd159e262527abd737eae6d9fb533844c70410",
+        "size": 4487
+      },
+      "OFL-shippori-mincho.txt": {
+        "sha256": "0aef534f5885c2f30b360ed5fb09ea4661a40ec62845c35f8354e26d7977d87d",
+        "size": 4492
+      },
+      "OFL-source-sans-3.txt": {
+        "sha256": "89ad2c4f66dd29127527493e729c31e731f111cf10faf5774c3db9275ed0c22c",
+        "size": 4579
+      },
+      "OFL-source-serif-4.txt": {
+        "sha256": "1c1dd2a2d4dfcccf9c008c58f054b6563eb235cf21f445fc01559c68d4c62337",
+        "size": 4585
+      },
+      "photocraft-cli.exe": {
+        "sha256": "9925e62c0cd61b67cd63f167a4fa6f46964c26111d9a5121d064f3455f7c6d70",
+        "size": 149158776
+      },
+      "photocraft.exe": {
+        "sha256": "17593d44891bbdc0fa3e0066e44cfe15cdbb33d5859ab3d8e3bd0088b8c8da0b",
+        "size": 339741560
+      },
+      "portable.txt": {
+        "sha256": "411be83de7d405daed2d918c6ccf87d97cd554e1306f2995821896f0e4487f19",
+        "size": 610
+      },
+      "README.md": {
+        "sha256": "352cb865b98c7734597af103de302d8bf09974c8ccd0f06a4a1599229f753c8d",
+        "size": 37544
+      }
+    },
+    "publisher": "Learning Machines Inc",
+    "msi": {
+      "url": "https://github.com/storytold/photocraft/releases/download/v0.24.4/photocraft-0.24.4-windows-x64.msi",
+      "sha256": "fcb923fdb0d8678e0ffad670a42fe47d35468454071970200c936b928476d289",
+      "size": 168308736,
+      "upgradeCode": "{D9660F32-2D0A-4ABE-B73D-17BE25F1542C}"
+    }
   }
 }

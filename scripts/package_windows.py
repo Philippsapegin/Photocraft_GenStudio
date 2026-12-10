@@ -107,7 +107,7 @@ def build(args):
     copy_tree(ROOT / "comfyui", runtime / "comfyui")
     for name in ("config.example.json", "requirements.txt", "LICENSE"):
         shutil.copyfile(ROOT / name, runtime / name)
-    for name in ("run_direct.py", "run_segmentation.py", "download_segmentation.py", "prepare_qwen_core.py", "prepare_flux_core.py", "prepare_fibo_core.py", "download_flux3.py", "download_fibo2.py", "Setup-Direct.ps1"):
+    for name in ("run_direct.py", "run_comfy_python.py", "run_segmentation.py", "download_segmentation.py", "prepare_qwen_core.py", "prepare_flux_core.py", "prepare_fibo_core.py", "download_flux3.py", "download_fibo2.py", "Setup-Direct.ps1"):
         destination = runtime / "scripts" / name
         destination.parent.mkdir(exist_ok=True)
         shutil.copyfile(ROOT / "scripts" / name, destination)
@@ -176,6 +176,7 @@ def build(args):
               exclude=("examples", "example_workflows", "Example.JPG", "Nodes.JPG", ".github", ".vscode"))
     licenses = target / "licenses"
     licenses.mkdir()
+    copy_tree(ROOT / "photocraft/licenses/craft-ui-combo", licenses / "craft-ui-combo")
     for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"):
         shutil.copyfile(upstream / name, licenses / ("PhotoCraft-" + name))
     license_candidates = [path for directory in ("assets", "crates") for path in (upstream / directory).rglob("*")]
@@ -203,9 +204,9 @@ def build(args):
             destination = licenses / 'eframe' / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(upstream / '.gengate-build/eframe' / name, destination)
-    if any(entry["hostVersion"] in ("0.12.0", "0.15.1", "0.16.0", "0.17.0", "0.18.0", "0.19.0", "0.20.1", "0.20.2", "0.21.0", "0.22.0", "0.23.1") for entry in catalog["patches"]):
+    if any(entry["hostVersion"] in ("0.12.0", "0.15.1", "0.16.0", "0.17.0", "0.18.0", "0.19.0", "0.20.1", "0.20.2", "0.21.0", "0.22.0", "0.23.1", "0.24.4") for entry in catalog["patches"]):
         from prepare_craft_fonts import prepare as prepare_fonts
-        fonts = prepare_fonts("0.17.0" if any(entry["hostVersion"] in ("0.17.0", "0.18.0", "0.19.0", "0.20.1", "0.20.2", "0.21.0", "0.22.0", "0.23.1") for entry in catalog["patches"]) else "0.16.0")
+        fonts = prepare_fonts("0.24.4" if any(entry["hostVersion"] == "0.24.4" for entry in catalog["patches"]) else "0.17.0" if any(entry["hostVersion"] in ("0.17.0", "0.18.0", "0.19.0", "0.20.1", "0.20.2", "0.21.0", "0.22.0", "0.23.1", "0.24.4") for entry in catalog["patches"]) else "0.16.0")
         for path in (fonts / "fonts").rglob("OFL.txt"):
             destination = licenses / "craft-fonts" / path.relative_to(fonts)
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -240,7 +241,7 @@ def build(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    base = ROOT / ".runtime/photocraft-0.23.1"
+    base = ROOT / ".runtime/photocraft-0.24.4"
     parser.add_argument("--upstream", type=Path, default=base)
     parser.add_argument("--patches", type=Path, required=True, help="Verified editor-patches.json and binary deltas")
     parser.add_argument("--core", type=Path)

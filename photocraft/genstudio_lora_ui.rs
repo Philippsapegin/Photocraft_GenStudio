@@ -127,7 +127,10 @@ fn name_cell_icon(ui: &mut egui::Ui, width:f32, key:&str, text:&str, sense:egui:
     if let Some(icon)=icon {
         crate::icons::paint(ui,egui::Rect::from_center_size(egui::pos2(rect.left()+11.0,rect.center().y),egui::Vec2::splat(16.0)),icon,16.0,crate::theme::Tokens::get(ui.ctx()).icon);
     }
-    response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,text));
+    if !text.is_empty() {
+        let role = if sense.senses_click() { egui::Role::Button } else { egui::Role::Label };
+        response.widget_info(|| egui::WidgetInfo::labeled(role, true, text));
+    }
     response
 }
 
@@ -163,6 +166,12 @@ fn files(ui: &mut egui::Ui, lib: &mut Library, entries: &[Entry], actions: &mut 
                 let check=cell.inner;
                 let strength=ui.add_sized([64.0,26.0],egui::DragValue::new(&mut choice.strength).range(-20.0..=20.0).speed(0.05));
                 let name=if metadata.name.is_empty(){entry.name.as_str()}else{metadata.name.as_str()};
+                check.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, choice.enabled, format!("Enable {name}")));
+                strength.widget_info(|| {
+                    let mut info = egui::WidgetInfo::drag_value(true, choice.strength);
+                    info.label = Some(format!("Strength for {name}"));
+                    info
+                });
                 let r=name_cell(ui,name_width,&entry.path,name,egui::Sense::click_and_drag()).on_hover_text(&entry.path).on_hover_cursor(egui::CursorIcon::Grab);
                 r.dnd_set_drag_payload(Drag { name:name.into(), triggers:metadata.triggers.clone() });
                 if r.clicked() && choice.enabled {actions.push(("genstudio.loras.append",json!({"path":entry.path})));}

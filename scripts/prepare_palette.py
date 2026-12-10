@@ -63,17 +63,21 @@ def standalone_manifest(crate, workspace):
 
 
 def prepare_framework(source):
+    cargo = tomllib.loads((source / "Cargo.toml").read_text("utf-8"))
+    rev = cargo["workspace"]["dependencies"]["egui"].get("rev") or cargo["patch"]["crates-io"]["egui"]["rev"]
+    if rev not in (REV, "c4550042e06a4bb43b2c453464b21e247e295dff"):
+        raise ValueError("Unreviewed egui revision")
     cache = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "git/checkouts"
-    candidates = list(cache.glob("egui-*/" + REV[:7] + "/crates/eframe"))
+    candidates = list(cache.glob("egui-*/" + rev[:7] + "/crates/eframe"))
     if not candidates:
         subprocess.run(["cargo", "fetch", "--locked", "--manifest-path", str(source / "Cargo.toml")], check=True)
-        candidates = list(cache.glob("egui-*/" + REV[:7] + "/crates/eframe"))
+        candidates = list(cache.glob("egui-*/" + rev[:7] + "/crates/eframe"))
     if len(candidates) != 1:
         raise RuntimeError("Cannot locate the pinned eframe source for the palette hook")
     original = candidates[0]
     git_root = original.parents[1]
     revision = subprocess.check_output(["git", "-C", str(git_root), "rev-parse", "HEAD"], text=True).strip()
-    if revision != REV: raise RuntimeError("Unexpected eframe revision")
+    if revision != rev: raise RuntimeError("Unexpected eframe revision")
     target = source / ".gengate-build/eframe"
     shutil.copytree(original, target, dirs_exist_ok=True)
     workspace = tomllib.loads((git_root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
@@ -94,13 +98,18 @@ def prepare_framework(source):
     path = target / "src/native/wgpu_integration.rs"
     text = path.read_text(encoding="utf-8")
     anchor = "match egui_winit::create_window(egui_ctx, event_loop, &self.builder) {"
-    if text.count(anchor) != 1: raise RuntimeError("eframe child-window creation changed")
-    text = text.replace(anchor, """let mut attributes = egui_winit::apply_monitor_to_window_attributes(
-            egui_winit::create_winit_window_attributes(egui_ctx, self.builder.clone()), &self.builder, event_loop);
-        super::viewport_hooks::with(|hooks| hooks.window_attributes(egui_ctx, viewport_id, &mut attributes));
-        match event_loop.create_window(attributes).inspect(|window| {
-            egui_winit::apply_viewport_builder_to_window(egui_ctx, window, &self.builder);
-        }) {""")
+    if rev == "c4550042e06a4bb43b2c453464b21e247e295dff":
+        anchor = "        match event_loop.create_window(attributes) {"
+        if text.count(anchor) != 1: raise RuntimeError("eframe child-window creation changed")
+        text = text.replace(anchor, "        let mut attributes = attributes;\n        super::viewport_hooks::with(|hooks| hooks.window_attributes(egui_ctx, viewport_id, &mut attributes));\n" + anchor)
+    else:
+        if text.count(anchor) != 1: raise RuntimeError("eframe child-window creation changed")
+        text = text.replace(anchor, """let mut attributes = egui_winit::apply_monitor_to_window_attributes(
+                egui_winit::create_winit_window_attributes(egui_ctx, self.builder.clone()), &self.builder, event_loop);
+            super::viewport_hooks::with(|hooks| hooks.window_attributes(egui_ctx, viewport_id, &mut attributes));
+            match event_loop.create_window(attributes).inspect(|window| {
+                egui_winit::apply_viewport_builder_to_window(egui_ctx, window, &self.builder);
+            }) {""")
     # The pinned immediate-viewport path paints with an empty capture list and
     # never drains clipboard actions. Use the regular viewport's same safe path.
     anchor = """    let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
@@ -118,8 +127,10 @@ def prepare_framework(source):
         vec![],
         window,
     );"""
+    if rev == "c4550042e06a4bb43b2c453464b21e247e295dff":
+        anchor = anchor.replace("&mut viewport.pending_delta", "pending_delta")
     if text.count(anchor) != 1: raise RuntimeError("eframe immediate viewport captures changed")
-    text = text.replace(anchor, """        &mut viewport.pending_delta,
+    replacement = """        &mut viewport.pending_delta,
         screenshot_commands,
         window,
     );
@@ -130,11 +141,14 @@ def prepare_framework(source):
             ActionRequested::Copy => egui_winit.request_copy(window),
             ActionRequested::Paste => egui_winit.request_paste(window),
         }
-    }""")
+    }"""
+    if rev == "c4550042e06a4bb43b2c453464b21e247e295dff":
+        replacement = replacement.replace("&mut viewport.pending_delta", "pending_delta")
+    text = text.replace(anchor, replacement)
     path.write_text(text, encoding="utf-8")
     path = source / "Cargo.toml"
     text = path.read_text(encoding="utf-8")
-    text, count = re.subn(r'^eframe = \{ git = "https://github.com/storytold/egui.git", rev = "' + REV + r'" \}$',
+    text, count = re.subn(r'^eframe = \{ git = "https://github.com/storytold/egui.git", rev = "' + rev + r'" \}$',
                           'eframe = { path = ".gengate-build/eframe" }', text, flags=re.M)
     if count != 1 and 'eframe = { path = ".gengate-build/eframe" }' not in text:
         raise RuntimeError("PhotoCraft eframe patch changed")

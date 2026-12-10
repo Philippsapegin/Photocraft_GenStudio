@@ -4,6 +4,13 @@ import re
 ALIAS = 'pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = photocraft_engine::shell_commands::SHELL_COMMANDS;'
 
 
+def plugin_menu(text):
+    # Preferences uses Plugins, but native Filter uses Plug-ins. Change only
+    # our command so the two menu sources cannot create a second submenu.
+    return re.sub(r'("genstudio\.open",\s*"[^"]*",\s*&\["Filter",\s*)"Plugins"(\])',
+                  r'\1"Plug-ins"\2', text)
+
+
 def table(text, name):
     match = re.search(r'pub const ' + name + r':[^\n]+ = &\[\n.*?\n\];', text, re.S)
     if match is None:
@@ -12,7 +19,17 @@ def table(text, name):
 
 
 def anchors(path, text, old, new):
-    if path.name in ('prefs.rs', 'menu_catalog.rs', 'menus.rs') and ('"Plugins"' in text or '"Plugins…"' in text):
+    if path.name == 'canvas.rs' and 'fn canvas_controls(' in text:
+        if 'draw_drag_preview' in old:
+            old = '    let pointer = ui.input(|i| i.pointer.hover_pos());'
+            new = '    let xf = super::ViewXform::from_canvas(rect, &space.view);\n    crate::genstudio_fill_ui::show(app, ui, &xf, host.idx);\n' + old
+        else:
+            old, new = old.replace('idx);', 'host.idx);').replace('        crate::genstudio_', '    crate::genstudio_'), new.replace('idx);', 'host.idx);').replace('        crate::genstudio_', '    crate::genstudio_')
+    if path.name == 'control.rs' and '"toolOptions": tool_options,' in text:
+        old, new = old.replace('"toolOptions": app.ui.tool_options,', '"toolOptions": tool_options,'), new.replace('"toolOptions": app.ui.tool_options,', '"toolOptions": tool_options,')
+    if path.name == 'lib.rs' and 'crate::dialogs::run(self, ui);' in text:
+        old, new = old.replace('dialogs::show(self, &ctx);', 'crate::dialogs::run(self, ui);'), new.replace('dialogs::show(self, &ctx);', 'crate::dialogs::run(self, ui);')
+    if (path.name == 'prefs.rs' or 'edit.preferences.plugIns' in old) and ('"Plugins"' in text or '"Plugins…"' in text):
         old, new = old.replace('"Plug-ins', '"Plugins'), new.replace('"Plug-ins', '"Plugins')
     checkbox = 'crate::widgets::checkbox(ui, &mut o.remove_new_layer, tl!("Create a new layer"));'
     guarded = 'ui.add_enabled_ui(composite, |ui| crate::widgets::checkbox(ui, &mut o.remove_new_layer, tl!("Create a new layer")));'
@@ -39,7 +56,10 @@ def anchors(path, text, old, new):
     if path.name == 'lib.rs' and 'remove_pending_target:' in text:
         return old.replace('remove_pending_doc:', 'remove_pending_target:'), new.replace('remove_pending_doc:', 'remove_pending_target:')
     if path.name == 'retouch_ui.rs' and 'o.sample_all.remove' in text and 'json!({"sampleAllLayers": o.sample_all_layers' in old:
-        if 'o.remove_new_layer && composite' in text:
+        if '(o.remove_new_layer || smart_object) && composite' in text:
+            old = old.replace('o.remove_new_layer', '(o.remove_new_layer || smart_object) && composite')
+            new = new.replace('o.remove_new_layer', '(o.remove_new_layer || smart_object) && composite')
+        elif 'o.remove_new_layer && composite' in text:
             old = old.replace('o.remove_new_layer', 'o.remove_new_layer && composite')
             new = new.replace('o.remove_new_layer', 'o.remove_new_layer && composite')
         return old.replace('o.sample_all_layers', 'o.sample_all.remove'), new.replace('o.sample_all_layers', 'o.sample_all.remove')
@@ -98,7 +118,7 @@ def after(source):
             r'egui::ScrollArea::vertical\(\).id_salt\("prefs-sections"\).max_height\(sections_height\).show\(ui, \|ui\| \{',
             '// Section list.\n        ui.vertical(|ui| {',
             text)
-        if 'id_salt("prefs-sections")' not in text:
+        if '// Section list.' in text and 'id_salt("prefs-sections")' not in text:
             begin = text.index('// Section list.')
             end = text.index('// The settings fill', begin)
             block = text[begin:end]

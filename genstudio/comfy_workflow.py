@@ -181,9 +181,7 @@ def checked_image(data, grayscale=False):
 
 def generate(client, definition, data, config, cancel, progress, *, settings=None):
     info = inspect(client, definition)
-    if settings is not None:
-        from .workflow_components import apply
-        definition = apply(definition, settings, info)
+    # Gate runs the user's graph as supplied. Only IN values come from Studio.
     uid = uuid.uuid4().hex
     envelope = {"protocol": PROTOCOL, "request_id": uid, "prompt": data["prompt"],
                 "width": data["width"], "height": data["height"],

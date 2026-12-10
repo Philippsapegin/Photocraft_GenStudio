@@ -19,6 +19,32 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from genstudio.settings import defaults
 
 
+def validation_profile(folder, settings, *, theme=None):
+    """Start the disposable profile with default shortcuts and updates off."""
+    import tomlkit
+    from genstudio.preferences import changes
+
+    interface = {"language": "en"}
+    if theme is not None:
+        interface["theme"] = theme
+    values = {
+        "general": {"automaticallyCheckUpdates": False},
+        "interface": interface,
+        "dialogs": {"photoshopShortcuts": {"source": "isolated test", "imported": False}},
+    }
+    (folder / "preferences.json").write_text(json.dumps({**values, "genStudio": settings}), encoding="utf-8")
+    (folder / "config.toml").write_text(tomlkit.dumps({"schema_version": 2, **values}), encoding="utf-8")
+    for path, data in changes(folder, settings):
+        path.write_bytes(data)
+
+
+def validation_env(profile):
+    """Keep installed applications' settings out of first-launch discovery."""
+    appdata = profile / "isolated-appdata"
+    appdata.mkdir(exist_ok=True)
+    return dict(os.environ, PHOTOCRAFT_CONFIG_DIR=str(profile), PHOTOCRAFT_NEW_INSTANCE="1", APPDATA=str(appdata))
+
+
 class MCP:
     def __init__(self, args, stderr):
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

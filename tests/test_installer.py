@@ -35,6 +35,17 @@ class InstallerTests(unittest.TestCase):
         (folder / 'main.py').write_text('# synthetic ComfyUI, never execute')
         return folder
 
+    def test_update_preserves_new_comfy_python_engine_and_tool_routes(self):
+        comfy = self.comfy_fixture()
+        previous = {"engine":"comfyPython", "comfyPython":"comfy/python.exe", "comfyDir":str(comfy),
+                    "studioEngine":"comfy", "fillEngine":"direct", "studioWorkflowSource":"file", "studioWorkflow":"studio.json"}
+        with patch.object(installer, "check_python", return_value="comfy/python.exe"):
+            request = installer.engine_request(self.request(installDirect=False, comfyDir=str(comfy), comfyPython="comfy/python.exe"), previous)
+        self.assertEqual(request["engine"], "comfyPython")
+        settings = installer.settings_for(request, self.destination, "", previous)
+        for key in ("engine","studioEngine","fillEngine","studioWorkflowSource","studioWorkflow"):
+            self.assertEqual(settings[key], previous[key])
+
     def test_checkbox_setup_installs_direct_and_comfy_together(self):
         comfy = self.comfy_fixture()
         request = self.request(installDirect=True, comfyDir=str(comfy), comfyPython='comfy/python.exe')
@@ -59,10 +70,10 @@ class InstallerTests(unittest.TestCase):
         with patch.object(installer, 'check_python', return_value='comfy/python.exe') as inspect, \
              patch.object(installer, 'install_direct', side_effect=AssertionError('No CUDA installation')), \
              patch('genstudio.windows_shortcuts.repair') as repair, \
-             patch('genstudio.models.resolve', side_effect=AssertionError('ComfyUI workflow owns its models')):
+             patch('genstudio.models.resolve') as check_models:
             installer.install(request, self.bundle)
         settings = installer.read_json(self.profile / 'preferences.json')['genStudio']
-        self.assertEqual(settings['engine'], 'comfy')
+        self.assertEqual(settings['engine'], 'comfyPython')
         self.assertEqual(settings['directPython'], '')
         self.assertEqual(settings['directStartup'], 'off')
         self.assertEqual(settings['comfyPython'], 'comfy/python.exe')
@@ -71,6 +82,7 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(metadata['desktopShortcut'])
         repair.assert_called_once_with(self.destination.resolve(), self.host.resolve(), desktop=True)
         inspect.assert_called_once_with('comfy/python.exe')
+        check_models.assert_called_once()
 
     def test_checkbox_comfy_configuration_is_validated_before_any_install(self):
         for direct, folder, python in ((False, '', ''), (False, 'folder', ''), (True, '', 'python.exe'), (True, 'missing', 'python.exe')):

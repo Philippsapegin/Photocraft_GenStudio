@@ -228,6 +228,51 @@ class EditorPatchTests(unittest.TestCase):
                 ep.catalog_for(self.bundle)
         self.assert_original()
 
+    def test_catalog_accepts_the_larger_official_editor_without_allocating_it(self):
+        data = copy.deepcopy(self.catalog)
+        spec = data["patches"][0]["files"]["photocraft.exe"]
+        spec["baseSize"] = 339741560  # official PhotoCraft 0.24.4 x64
+        spec["targetSize"] = 400 * 1024 * 1024
+        (self.bundle / "editor-patches.json").write_bytes(ep.encoded(data))
+        self.assertEqual(ep.catalog_for(self.bundle), data)
+        self.assert_original()
+
+    def test_toml_install_and_restore_are_transactional_and_keep_native_edits(self):
+        from genstudio import preferences
+        path = self.profile / "config.toml"
+        path.write_text('# Keep user comments\n[interface]\ntheme = "studio"\n', encoding="utf-8")
+        self.apply()
+        self.assertEqual(preferences.read(self.profile)["genStudio"], self.settings)
+        path.write_text(path.read_text().replace('theme = "studio"', 'theme = "studioLight"'), encoding="utf-8")
+        ep.restore(self.host)
+        text = path.read_text()
+        self.assertIn('# Keep user comments', text)
+        self.assertIn('theme = "studioLight"', text)
+        self.assertNotIn("genStudio", text)
+        self.assert_original()
+
+    def test_failed_install_restores_the_exact_toml_file(self):
+        path = self.profile / "config.toml"
+        original = b'# Original comments\n[interface]\ntheme = "studio"\n'
+        path.write_bytes(original)
+        atomic = ep._atomic
+        failed = False
+
+        def fail_once(target, data):
+            nonlocal failed
+            if target == self.host / "photocraft.exe" and not failed:
+                failed = True
+                raise OSError("synthetic replacement failure")
+            return atomic(target, data)
+
+        with patch.object(ep, "_atomic", side_effect=fail_once):
+            with self.assertRaisesRegex(OSError, "synthetic replacement"):
+                self.apply()
+        self.assertTrue(failed)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse((self.host / ".gengate/journal.json").exists())
+        self.assert_original()
+
     def test_restore_preserves_native_preferences_changed_since_install(self):
         self.apply()
         values = ep.read(self.prefs)

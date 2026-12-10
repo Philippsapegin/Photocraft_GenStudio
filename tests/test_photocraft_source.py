@@ -8,6 +8,19 @@ from photocraft_source import GROUPS, SourcePath, source_view
 
 
 class PhotoCraftSourceTests(unittest.TestCase):
+    def test_024_state_and_paint_hooks_stay_in_their_native_crates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            core = root / 'crates/engine-core/src'
+            core.mkdir(parents=True)
+            (core / 'lib.rs').write_text('core')
+            (core / 'cmd.rs').write_text('commands')
+            view = source_view(root) / 'crates/engine/src'
+            self.assertEqual(Path(view / 'genstudio.rs'), core / 'genstudio.rs')
+            self.assertEqual(Path(view / 'commands.rs'), core / 'genstudio_commands.rs')
+            self.assertEqual(Path(view / 'retouch_cmds/remove/qwen.rs'), root / 'crates/engine-paint/src/cmd/retouch_cmds/remove/qwen.rs')
+            self.assertEqual(Path(view / 'smartselect_cmds.rs'), core / 'cmd/smartselect_cmds.rs')
+
     def test_split_files_round_trip_and_hooks_keep_the_native_layout(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)

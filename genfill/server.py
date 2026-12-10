@@ -102,7 +102,8 @@ class JobManager:
             result = {"image": base64.b64encode(png_bytes(patch)).decode("ascii"),
                       "x": edit.box[0], "y": edit.box[1], "seed": seed,
                       "width": patch.width, "height": patch.height,
-                      "model": getattr(self.client, "model_name", self.config["diffusion_model"])}
+                      "model": (self.client.model_for_tool(mode) if hasattr(self.client, "model_for_tool")
+                                else getattr(self.client, "model_name", self.config["diffusion_model"]))}
             if rectangle:
                 # Keep every generated pixel on the new layer; the editor owns a separate,
                 # editable layer mask. Legacy clients still receive an alpha-clipped patch.

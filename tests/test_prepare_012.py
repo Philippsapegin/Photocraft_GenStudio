@@ -47,6 +47,22 @@ class Prepare012Tests(unittest.TestCase):
             compat.after(root)
             self.assertEqual(before, {p.relative_to(root): p.read_bytes() for p in root.rglob('*') if p.is_file()})
 
+    def test_preferences_plugins_label_does_not_rename_the_native_filter_submenu(self):
+        path = Path("menus.rs")
+        text = '"Plugins" "Plugins…"'
+        old = 'pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &['
+        new = old + '\n    ("genstudio.open", "GenGate…", &["Filter", "Plug-ins"], None),'
+        _, actual = compat.anchors(path, text, old, new)
+        self.assertIn('&["Filter", "Plug-ins"]', actual)
+        prefs = '    (&["Edit", "Preferences"], "Plug-ins…", None, "edit.preferences.plugIns"),'
+        translated, _ = compat.anchors(Path("menu_catalog.rs"), text, prefs, prefs)
+        self.assertIn('"Plugins…"', translated)
+        broken = new.replace('"Plug-ins"', '"Plugins"') + '\n    ("other", "Other", &["Filter", "Plugins"], None),'
+        corrected = compat.plugin_menu(broken)
+        self.assertIn('("genstudio.open", "GenGate…", &["Filter", "Plug-ins"]', corrected)
+        self.assertIn('("other", "Other", &["Filter", "Plugins"]', corrected)
+        self.assertEqual(compat.plugin_menu(corrected), corrected)
+
     def test_older_host_without_shared_catalog_is_untouched(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -80,7 +80,7 @@ def prepare(source, replace):
             replace(path,anchor,anchor+'\n'+addition)
     # 0.17 exposes the suite updater. Older bases keep a disabled transport.
     desktop=source/'apps/photocraft/src'
-    if 'craft_update::' in (desktop/'updates.rs').read_text(encoding='utf-8'):
+    if (desktop/'updates.rs').is_file() and 'craft_update::' in (desktop/'updates.rs').read_text(encoding='utf-8'):
         shutil.copyfile(ROOT/'photocraft/gengate_updates_transport.rs',desktop/'gengate_updates_transport.rs')
         main=desktop/'main.rs'
         text=main.read_text(encoding='utf-8')

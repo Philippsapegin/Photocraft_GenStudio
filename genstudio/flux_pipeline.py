@@ -71,7 +71,8 @@ def masked_prompt(prompt):
 class FluxPipeline:
     model_id = FLUX
 
-    def __init__(self, models, text_encoder="", vae="", *, components=None):
+    def __init__(self, models, text_encoder="", vae="", *, components=None, core=None):
+        self.core = Path(core) if core is not None else CORE
         self.models = Path(models)
         self.components = validate_components(components if components is not None else {"textEncoder": text_encoder, "vae": vae})
         self.text_encoder, self.vae = self.components["textEncoder"], self.components["vae"]
@@ -84,10 +85,10 @@ class FluxPipeline:
                     if importlib.util.find_spec(name) is None]
         if sys.version_info < (3, 12):
             problems.append("FLUX 3 Direct requires Python 3.12 or newer. Select a compatible GPU Python in Preferences.")
-        if not (CORE / "comfy/sd.py").is_file():
-            problems.append("FLUX 3 Direct library is missing. Run scripts/Setup-Direct.ps1.")
+        if not (self.core / "comfy/ldm/flux3/model.py").is_file():
+            problems.append("The selected Comfy library does not support FLUX 3. Update ComfyUI.")
         overlay = {d.metadata["Name"].lower(): d.version
-                   for d in importlib.metadata.distributions(path=[str(CORE / "deps")])}
+                   for d in importlib.metadata.distributions(path=[str(self.core / "deps")])} if self.core == CORE else {}
         for name, minimum in (("comfy-kitchen", (0, 2, 37)), ("comfy-aimdo", (0, 5, 6))):
             try:
                 version = overlay.get(name) or importlib.metadata.version(name)
@@ -100,12 +101,14 @@ class FluxPipeline:
             validate_upsampler(files["prompt_upsampler"]["path"])
         except (ValueError, OSError) as error:
             problems.append(str(error))
+        if self.core != CORE:
+            problems = [message.replace("Run scripts/Setup-Direct.ps1.", "Update the selected ComfyUI environment.").replace("Direct requires", "ComfyUI requires") for message in problems]
         return problems
 
     def expand(self, references, seed, prompt, width, height, cancel, progress):
         files = resolve_components(self.models, self.components, FLUX)
         validate_upsampler(files["prompt_upsampler"]["path"])
-        sd, _ = import_core(core=CORE)
+        sd, _ = import_core(core=self.core)
         import comfy.model_management as memory
         import comfy.utils
         # Avoid retaining a previous image pipeline alongside the 9B LLM in RAM.
@@ -149,7 +152,7 @@ class FluxPipeline:
     def load(self, progress):
         if self.pipe is not None:
             return self.pipe
-        sd, _ = import_core(core=CORE)
+        sd, _ = import_core(core=self.core)
         import comfy.utils
         files = resolve_components(self.models, self.components, FLUX)
         progress("Loading FLUX 3 components…")
@@ -171,10 +174,10 @@ class FluxPipeline:
         if problems:
             raise RuntimeError("\n".join(problems))
         # Optional private dependency overlay keeps the existing Qwen environment.
-        deps = str(CORE / "deps")
-        if (CORE / "deps").is_dir() and deps not in sys.path:
+        deps = str(self.core / "deps")
+        if self.core == CORE and (self.core / "deps").is_dir() and deps not in sys.path:
             sys.path.insert(0, deps)
-        import_core(core=CORE)
+        import_core(core=self.core)
         import numpy as np
         import torch
         import comfy.model_sampling

@@ -66,7 +66,8 @@ class GenerationControlTests(unittest.TestCase):
             self.assertEqual(source.getpixel((3,4))[3],0)
             self.assertEqual(source.getpixel((2,4))[3],255)
             self.assertEqual(image.getpixel((3,4))[3],255)
-            self.assertEqual(calls[0][1]['steps'],4)
+            self.assertIsNone(calls[0][1]['steps'])
+            self.assertEqual(calls[0][1]['loras'], [])
             host.settings['fillWorkflow']=''
             with self.assertRaisesRegex(ValueError,'Ai Fill'):
                 host.generate_edit(image,mask,7,'prompt',threading.Event(),lambda _:None)

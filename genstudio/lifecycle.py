@@ -76,6 +76,8 @@ class EngineHost:
         config = load_config()
         config["model"] = self.settings["model"]
         config["comfy_url"] = self.settings["comfyUrl"].rstrip("/")
+        if self.engine == "comfy":
+            return config  # Gate owns its models, components and edit steps.
         from .models import resolve_components, resolve_lora, specification
         components = active_components(self.settings)
         config["constant_lora"] = components["constantLora"]
@@ -110,9 +112,11 @@ class EngineHost:
             if self.busy:
                 raise ValueError("Wait for the current AI request before changing the engine.")
             # Policy-only changes do not restart a running engine.
-            operational = ("model", "engine", "comfyUrl", "comfyDir", "comfyPython", "directPython", "modelsDir")
+            operational = (("engine", "comfyUrl", "comfyDir", "comfyPython") if self.engine == "comfy" else
+                           ("engine", "model", "modelsDir", "comfyDir", "comfyPython") if self.engine == "comfyPython" else
+                           ("engine", "model", "modelsDir", "directPython"))
             from .comfy_workflow import enabled
-            if (any(settings[k] != self.settings[k] for k in operational) or active_components(settings) != active_components(self.settings)
+            if (any(settings[k] != self.settings[k] for k in operational) or self.engine != "comfy" and active_components(settings) != active_components(self.settings)
                     or enabled(settings) != enabled(self.settings)):
                 self.stop()
             self.settings = settings
@@ -126,7 +130,7 @@ class EngineHost:
 
     def probe(self):
         self.worker_status = {}
-        if self.engine == "direct" and self.direct_url is None:
+        if self.engine != "comfy" and self.direct_url is None:
             self.probe_error = "Direct service has not been started."
             return False
         url = self.settings["comfyUrl"].rstrip("/") if self.engine == "comfy" else self.direct_url
@@ -144,7 +148,7 @@ class EngineHost:
             old_components = {**component_defaults(),
                               "textEncoder": info.get("textEncoder", ""), "vae": info.get("vae", "")}
             checks = (
-                (info.get("service") == "genstudio-direct", "The server is not a GenGate Direct worker."),
+                (info.get("service") == ("genstudio-direct" if self.engine == "direct" else "genstudio-comfy-python"), "The server is not the selected GenGate worker."),
                 (info.get("owner") == self.worker_id, "The worker belongs to another engine host."),
                 (Path(info.get("modelsDir", "")).resolve() == Path(self.settings["modelsDir"]).resolve(), "The worker uses a different Models folder."),
                 (info.get("components", old_components) == components, "The worker uses different model components."),
@@ -171,7 +175,7 @@ class EngineHost:
             exited = self.process is not None and self.process.poll() is not None
             if exited:
                 self.message = "Engine exited. See .runtime/genstudio logs."
-            model_state = self.worker_status.get("modelState", "unknown") if ready and self.engine == "direct" else "unknown"
+            model_state = self.worker_status.get("modelState", "unknown") if ready and self.engine != "comfy" else "unknown"
             message = self.message
             if not ready and self.probe_error and self.process is not None and not exited:
                 message = "Engine process is running, but its service is unavailable. " + self.probe_error
@@ -185,12 +189,14 @@ class EngineHost:
                         "loaded": "Direct service running · model components loaded",
                         "error": "Direct model error: " + self.worker_status.get("modelError", "See the generation error."),
                     }.get(model_state, "Direct service running · model load status unavailable")
+                    if self.engine == "comfyPython":
+                        message = message.replace("Direct", "ComfyUI Python")
             return {"engine": self.engine, "state": "ready" if ready else "stopped",
-                    "workerUrl": self.direct_url if self.engine == "direct" else None,
+                    "workerUrl": self.direct_url if self.engine != "comfy" else None,
                     "ready": ready, "serviceReady": ready, "owned": self.process is not None and not exited,
                     "busy": self.busy, "message": message,
                     "modelState": model_state,
-                    "modelLoaded": self.worker_status.get("modelLoaded") if ready and self.engine == "direct" else None,
+                    "modelLoaded": self.worker_status.get("modelLoaded") if ready and self.engine != "comfy" else None,
                     "startup": self.policy()}
         finally:
             self.lock.release()
@@ -246,9 +252,11 @@ class EngineHost:
                     command += ["--disable-all-custom-nodes", "--whitelist-custom-nodes", "LanPaint", "GenGate"]
                 cwd = folder
             else:
-                python = Path(self.settings["directPython"])
+                python = Path(self.settings["comfyPython"] if self.engine == "comfyPython" else self.settings["directPython"])
                 if not runtime_python(python):
-                    raise ValueError("Direct AI runtime is not installed. Run scripts/Setup-Direct.ps1, then select its Python executable.")
+                    raise ValueError("The selected AI runtime is not installed. Set its Python executable in GenGate Settings.")
+                if self.engine == "comfyPython" and not (Path(self.settings["comfyDir"]) / "comfy/sd.py").is_file():
+                    raise ValueError("Set the installed ComfyUI folder in GenGate Settings.")
                 if self.process is None or self.process.poll() is not None:
                     with socket.socket() as reservation:
                         reservation.bind(("127.0.0.1", 0))
@@ -256,10 +264,12 @@ class EngineHost:
                     self.worker_id = uuid.uuid4().hex
                     self.direct_url = f"http://127.0.0.1:{port}"
                 port = urlparse(self.direct_url).port
-                command = [str(python), "-X", "utf8", str(ROOT / "scripts/run_direct.py"), "--models", self.settings["modelsDir"],
+                command = [str(python), "-X", "utf8", str(ROOT / ("scripts/run_comfy_python.py" if self.engine == "comfyPython" else "scripts/run_direct.py")), "--models", self.settings["modelsDir"],
                            "--port", str(port), "--owner", self.worker_id,
                            "--text-encoder", components["textEncoder"], "--vae", components["vae"], "--model", self.settings["model"],
                            "--components", json.dumps(components)]
+                if self.engine == "comfyPython":
+                    command += ["--comfy-dir", self.settings["comfyDir"]]
                 cwd = ROOT
             if self.process is None or self.process.poll() is not None:
                 self.runtime.mkdir(parents=True, exist_ok=True)
@@ -343,12 +353,9 @@ class EngineHost:
         from PIL import ImageOps
         reference = image.convert('RGBA')
         reference.putalpha(ImageOps.invert(mask.convert('L')))
-        components = active_components(self.settings)
-        from .models import resolve_lora
-        adapter = resolve_lora(self.settings['modelsDir'], components)
         data = {'references': [reference], 'prompt': prompt, 'sourcePrompt': prompt, 'negativePrompt': '',
-                'width': image.width, 'height': image.height, 'batch': 1, 'seed': seed, 'steps': components['constantLoraSteps'],
-                'loras': [{'path': adapter['name'], 'strength': components['constantLoraStrength']}] if adapter else [],
+                'width': image.width, 'height': image.height, 'batch': 1, 'seed': seed, 'steps': None,
+                'loras': [],
                 'workflowPath': path}
         result = self.generate_workflow(definition, data, cancel, progress)
         if len(result['images']) != 1:
@@ -368,7 +375,7 @@ class EngineHost:
             self.busy = True
         try:
             self.ensure("request", progress, cancel)
-            if self.engine != "direct":
+            if self.engine == "comfy":
                 raise ValueError('The engine changed. Submit the editing workflow again.')
             from .direct_client import generate
             return generate(image, mask, seed, prompt, cancel, progress, base=self.direct_url,

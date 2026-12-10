@@ -18,7 +18,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 from PIL import Image
 from genstudio.service import create_server
 from genstudio.settings import defaults
-from photocraft_engine_smoke import MCP
+from photocraft_engine_smoke import MCP, validation_env, validation_profile
 from photocraft_remove_smoke import SyntheticHost
 
 
@@ -47,9 +47,9 @@ def main():
     host = Host(settings)
     server = create_server(settings, port=0, host=host)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    (folder / "preferences.json").write_text(json.dumps({"genStudio": settings, "general": {"automaticallyCheckUpdates": False},
-        "interface": {"language": "en", "theme": "studio"}, "dialogs": {"photoshopShortcuts": {"imported": False}}}), encoding="utf-8")
-    env = {**os.environ, "PHOTOCRAFT_CONFIG_DIR": str(folder), "GENSTUDIO_SERVICE_URL": f"http://127.0.0.1:{server.server_port}",
+    validation_profile(folder, settings, theme="studio")
+    env = {**validation_env(folder),
+           "GENSTUDIO_SERVICE_URL": f"http://127.0.0.1:{server.server_port}",
            "CUDA_VISIBLE_DEVICES": "", "GENGATE_NO_INFERENCE": "1"}
     env.pop("GENSTUDIO_NO_PROCESS", None)
     token = folder / "control.token"

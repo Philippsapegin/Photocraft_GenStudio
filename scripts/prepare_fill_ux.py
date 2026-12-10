@@ -87,14 +87,15 @@ def prepare(source, replace):
     replace(engine / "retouch_cmds/remove.rs", "mod qwen;", "pub(crate) mod qwen;")
     parent = engine / "retouch_cmds/remove.rs"
     text = parent.read_text(encoding="utf-8")
-    start = text.index('    if p.get("useQwen")')
-    end = text.index('\n    let plan = plan(s, p)?;', start)
-    text = text[:start] + '''    for key in ["useAiFill", "useQwen"] {
-        if p.get(key).is_some_and(|v| !v.is_boolean()) { return Err(bad(CMD, format!("`{key}` must be a boolean"))); }
-    }
-    if flag(p, "useAiFill", flag(p, "useQwen", false)) { return qwen::remove(s, p); }
-''' + text[end:]
-    parent.write_text(text, encoding="utf-8")
+    if '    if p.get("useQwen")' in text:
+        start = text.index('    if p.get("useQwen")')
+        end = text.index('\n    let plan = plan(s, p)?;', start)
+        text = text[:start] + '''    for key in ["useAiFill", "useQwen"] {
+            if p.get(key).is_some_and(|v| !v.is_boolean()) { return Err(bad(CMD, format!("`{key}` must be a boolean"))); }
+        }
+        if flag(p, "useAiFill", flag(p, "useQwen", false)) { return qwen::remove(s, p); }
+    ''' + text[end:]
+        parent.write_text(text, encoding="utf-8")
     params = engine / "retouch_cmds.rs"
     text = params.read_text(encoding="utf-8").replace('"useQwen":bool=false (use the selected Gen Studio engine)',
         '"useAiFill":bool=false (use the selected Gen Studio engine; useQwen is a legacy alias)')

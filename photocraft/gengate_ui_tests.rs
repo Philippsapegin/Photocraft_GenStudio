@@ -228,18 +228,18 @@ fn workspace_and_chip_follow_every_pointer_frame_without_lag_or_release_jump() {
 fn workflow_controls_use_the_active_comfy_graph_and_keep_legacy_preferences() {
     use photocraft_engine::genstudio::Engine;
     let mut h=workspace_harness();
-    for engine in [Engine::Comfy,Engine::Direct] {
+    for engine in [Engine::ComfyGate,Engine::Direct] {
         for path in ["","D:/Workflows/My workflow.json"] {
             h.state_mut().session.edit_prefs(|p| {p.gen_studio.engine=engine;p.gen_studio.studio_workflow=path.into();p.gen_studio.studio_mode="preset".into();});
             h.run_steps(8);
             let info=&h.state().studio.info["workflow"];
-            assert_eq!(info["available"],engine==Engine::Comfy);
-            assert_eq!(info.get("open").is_some(),engine==Engine::Comfy);
+            assert_eq!(info["available"],engine==Engine::ComfyGate);
+            assert_eq!(info.get("open").is_some(),engine==Engine::ComfyGate);
             assert!(info.get("selector").is_none());
-            assert_eq!(h.state().session.prefs().gen_studio.workflow_mode(),engine==Engine::Comfy);
+            assert_eq!(h.state().session.prefs().gen_studio.workflow_mode(),engine==Engine::ComfyGate);
             assert_eq!(info["path"],"");
             assert_eq!(h.state().session.prefs().gen_studio.studio_workflow,path);
-            assert_eq!(info["active"],engine==Engine::Comfy);
+            assert_eq!(info["active"],engine==Engine::ComfyGate);
         }
     }
     assert!(crate::icons::exists("folder"));

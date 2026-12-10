@@ -54,7 +54,8 @@ def for_host(host, install=""):
     host = ep.host_folder(host)
     state = ep.state_for(host)
     profile = ep.profile_folder(host)
-    prefs = object_at(profile / "preferences.json", preferences=True)
+    from genstudio.preferences import read as read_preferences
+    prefs = read_preferences(profile)
     settings = ep.previous_settings(host, prefs)
     if not settings:
         settings = object_at(host / "runtime/config.photocraft.json")
@@ -99,7 +100,8 @@ def discover(host="", install="", *, location=None, profile=None, hosts=None, in
     # The native profile can locate a nonstandard/portable installation through
     # its runtime, even when this older setup never wrote a location record.
     profile = profile or ep.profile_folder(Path("__nonportable__"))
-    prefs = attempt(object_at, profile / "preferences.json", preferences=True)
+    from genstudio.preferences import read as read_preferences
+    prefs = attempt(read_preferences, profile)
     values = prefs.get("genStudio", {})
     if isinstance(values, dict):
         meta = attempt(installation, root_for_runtime(values.get("runtimeRoot")))

@@ -552,12 +552,13 @@ mod tests {
     fn a_paste_request_targets_the_child_even_before_its_input_pass() {
         let ctx=egui::Context::default();
         ctx.set_embed_viewports(false);
-        let output=ctx.run_ui(egui::RawInput::default(),|ui| {
+        let mut output=ctx.run_ui(egui::RawInput::default(),|ui| {
             ui.ctx().show_viewport_deferred(id(),egui::ViewportBuilder::default(),|_,_|{});
             let mut input=egui::RawInput{viewport_id:id(),events:vec![egui::Event::Key{key:egui::Key::V,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers::COMMAND}],..Default::default()};
             raw_input(ui.ctx(),&mut input);
             assert!(input.events.is_empty());
         });
+        output.textures_delta.clear();
         assert!(output.viewport_output.get(&id()).is_some_and(|v|v.commands.iter().any(|c|matches!(c,egui::ViewportCommand::RequestPaste))));
         assert!(!output.viewport_output.get(&ViewportId::ROOT).is_some_and(|v|v.commands.iter().any(|c|matches!(c,egui::ViewportCommand::RequestPaste))));
     }
@@ -598,7 +599,7 @@ mod tests {
             .input
             .push_back(vec![egui::Event::Text("stale input".into())]);
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| show(&mut app, ui.ctx()));
+        ctx.run_ui(egui::RawInput::default(), |ui| show(&mut app, ui.ctx())).textures_delta.clear();
         assert!(app.studio.palette.input.is_empty());
         assert!(!app.studio.palette.capture_requested);
         assert_eq!(app.studio.info["palette"]["native"],false);

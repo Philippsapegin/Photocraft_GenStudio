@@ -60,7 +60,8 @@ def prepare(source,replace):
     # engine's dependency list in sync so a fresh checkout builds with --locked.
     lock=source/"Cargo.lock"
     text=lock.read_text(encoding="utf-8")
-    start=text.index('name = "photocraft-engine"')
+    engine_name = 'photocraft-engine-core' if (source/'crates/engine-core/Cargo.toml').is_file() else 'photocraft-engine'
+    start=text.index('name = "'+engine_name+'"')
     end=text.find("\n[[package]]",start)
     if end<0:end=len(text)
     package=text[start:end]
@@ -91,15 +92,16 @@ def prepare(source,replace):
     module(ui/"lib.rs","pub mod genstudio_ui;","pub mod genstudio_lora_ui;")
     replace(ui/"lib.rs","pub(crate) ai_layers: crate::genstudio_ai_ui::Cache,","pub(crate) ai_layers: crate::genstudio_ai_ui::Cache,\n    pub(crate) studio: crate::genstudio_canvas::Cache,")
     replace(ui/"lib.rs","ai_layers: Default::default(),","ai_layers: Default::default(),\n            studio: Default::default(),")
-    # Clean the duplicate hook left by the early pre-format preparer.
-    path=ui/"lib.rs"
-    text=path.read_text(encoding="utf-8")
-    condition='!crate::genstudio_canvas::dropped(self, ctx, &dropped, at)'
-    double=f'            if {condition} {{\n                if {condition} {{\n                    self.open_dropped(ctx, dropped, at);\n                }}\n            }}'
-    single=f'            if {condition} {{\n                self.open_dropped(ctx, dropped, at);\n            }}'
-    if double in text:path.write_text(text.replace(double,single),encoding="utf-8")
-    if "genstudio_canvas::dropped" not in (ui/"lib.rs").read_text(encoding="utf-8"):
-        replace(ui/"lib.rs","            self.open_dropped(ctx, dropped, at);","            if !crate::genstudio_canvas::dropped(self,ctx,&dropped,at) { self.open_dropped(ctx, dropped, at); }")
+    if not (ui/'file_open.rs').read_text(encoding='utf-8').find('Vec<OsFile>') >= 0:
+        # Clean the duplicate hook left by the early pre-format preparer.
+        path=ui/"lib.rs"
+        text=path.read_text(encoding="utf-8")
+        condition='!crate::genstudio_canvas::dropped(self, ctx, &dropped, at)'
+        double=f'            if {condition} {{\n                if {condition} {{\n                    self.open_dropped(ctx, dropped, at);\n                }}\n            }}'
+        single=f'            if {condition} {{\n                self.open_dropped(ctx, dropped, at);\n            }}'
+        if double in text:path.write_text(text.replace(double,single),encoding="utf-8")
+        if "genstudio_canvas::dropped" not in (ui/"lib.rs").read_text(encoding="utf-8"):
+            replace(ui/"lib.rs","            self.open_dropped(ctx, dropped, at);","            if !crate::genstudio_canvas::dropped(self,ctx,&dropped,at) { self.open_dropped(ctx, dropped, at); }")
     if '"genstudio.studio."' not in (engine/"jobs.rs").read_text(encoding="utf-8"):
         replace(engine/"jobs.rs",'const PREFIXES: &[&str] = &["jobs.",','const PREFIXES: &[&str] = &["genstudio.studio.", "genstudio.reference.", "jobs.",')
     if 'j.command.starts_with("genstudio.studio.")' not in (ui/"jobs_ui.rs").read_text(encoding="utf-8"):
@@ -120,7 +122,7 @@ def prepare(source,replace):
         catalog.write_text(text,encoding="utf-8")
     menu=ui/"menus.rs"
     text=menu.read_text(encoding="utf-8")
-    plugin_label='Plugins' if '&["Filter", "Plugins"]' in text else 'Plug-ins'
+    plugin_label='Plug-ins'
     anchor=f'    ("genstudio.open", "Gen Studio…", &["Filter", "{plugin_label}"], None),'
     if '"genstudio.studio.inspect"' not in text:
         entries="\n".join(f'    ("genstudio.studio.{name}", "Gen Studio {name}", &[], None),' for name in commands)
@@ -161,20 +163,21 @@ def prepare(source,replace):
     for plugin_label in ('Plug-ins', 'Plugins'):
         text=text.replace(f'"Gen Studio Settings", &["Filter", "{plugin_label}"]','"Gen Studio Settings", &[]')
     menu.write_text(text,encoding="utf-8")
-    path=ui/"prefs_ui.rs"
-    text=path.read_text(encoding="utf-8")
-    text=text.replace('prefs_body(ui, f, system);','prefs_body(app, ui, f, system);')
-    text=text.replace('fn prefs_body(ui: &mut egui::Ui,','fn prefs_body(app: &mut PhotocraftApp, ui: &mut egui::Ui,')
-    if '__genstudioView' not in text:
-        text=text.replace('    let mut values = f.get("values").cloned().unwrap_or(Value::Null);','    let mut studio_view=f.get("__genstudioView").cloned().unwrap_or_else(||crate::genstudio_ui::preferences_view(app));\n    let mut values = f.get("values").cloned().unwrap_or(Value::Null);',1)
-        text=text.replace('                    section_fields(ui, &section, obj, &order, lang, system, filter);','                    if section == "genStudio" {crate::genstudio_ui::preferences(app,ui,obj,&mut studio_view);} else {section_fields(ui, &section, obj, &order, lang, system, filter);}')
-        text=text.replace('    f.insert("values".into(), values);','    f.insert("__genstudioView".into(),studio_view);\n    f.insert("values".into(), values);',1)
-    text=preferences_dialog_hooks(text)
-    path.write_text(text,encoding="utf-8")
-    text=path.read_text(encoding="utf-8")
-    if '// genstudio: reset view defaults.' not in text:
-        text=text.replace('                    values[&section] = def;', '                    // genstudio: reset view defaults.\n                    if section == "genStudio" {studio_view=serde_json::json!({"progress":true,"bar":true});}\n                    values[&section] = def;')
+    if not (ui/'prefs/prefs_ui/custom_rows.rs').is_file():
+        path=ui/"prefs_ui.rs"
+        text=path.read_text(encoding="utf-8")
+        text=text.replace('prefs_body(ui, f, system);','prefs_body(app, ui, f, system);')
+        text=text.replace('fn prefs_body(ui: &mut egui::Ui,','fn prefs_body(app: &mut PhotocraftApp, ui: &mut egui::Ui,')
+        if '__genstudioView' not in text:
+            text=text.replace('    let mut values = f.get("values").cloned().unwrap_or(Value::Null);','    let mut studio_view=f.get("__genstudioView").cloned().unwrap_or_else(||crate::genstudio_ui::preferences_view(app));\n    let mut values = f.get("values").cloned().unwrap_or(Value::Null);',1)
+            text=text.replace('                    section_fields(ui, &section, obj, &order, lang, system, filter);','                    if section == "genStudio" {crate::genstudio_ui::preferences(app,ui,obj,&mut studio_view);} else {section_fields(ui, &section, obj, &order, lang, system, filter);}')
+            text=text.replace('    f.insert("values".into(), values);','    f.insert("__genstudioView".into(),studio_view);\n    f.insert("values".into(), values);',1)
+        text=preferences_dialog_hooks(text)
         path.write_text(text,encoding="utf-8")
+        text=path.read_text(encoding="utf-8")
+        if '// genstudio: reset view defaults.' not in text:
+            text=text.replace('                    values[&section] = def;', '                    // genstudio: reset view defaults.\n                    if section == "genStudio" {studio_view=serde_json::json!({"progress":true,"bar":true});}\n                    values[&section] = def;')
+            path.write_text(text,encoding="utf-8")
     for catalog in (ui/"i18n").glob("*.tsv"):
         text=catalog.read_text(encoding="utf-8")
         if "\tGen Studio\t" not in text:text+="\n\tGen Studio\tGen Studio\n"

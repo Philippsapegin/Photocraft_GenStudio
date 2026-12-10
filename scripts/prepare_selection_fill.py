@@ -6,6 +6,9 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 
 def prepare_clear_dispatch(text):
+    # 0.24's runtime classifies Repeat events and admits only Press for edits.
+    if 'fn run_fired(' in text and 'if f.phase != FirePhase::Press {' in text:
+        return text
     if 'let mut cleared_this_frame = false;' in text:
         return text
     start=text.index('pub fn dispatch_pressed(')
@@ -85,11 +88,16 @@ def prepare(source,replace):
     replace(ui/"menus.rs",'    ("genstudio.progress.set",','    ("genstudio.ai.bar.set", "AI Prompt Bar", &[], None),\n    ("genstudio.progress.set",')
     replace(ui/"menus.rs",'        "window.panel.activate" | "window.panel.layout" => true,','        "genstudio.ai.bar.set" => true,\n        "window.panel.activate" | "window.panel.layout" => true,')
     panels=ui/"panels.rs"
-    if 'fn properties_body_inner(' not in panels.read_text(encoding='utf-8'):
+    modern = 'fn layer_body(app: &mut PhotocraftApp' in panels.read_text(encoding='utf-8')
+    if modern:
+        replace(panels, 'fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {',
+                'fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {\n    if crate::genstudio_ai_ui::properties(app, ui, layer) { return; }')
+    elif 'fn properties_body_inner(' not in panels.read_text(encoding='utf-8'):
         replace(panels,'    if !mask_target && !vector_target && !matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)) {',
             '    if !mask_target && !vector_target && !photocraft_engine::genstudio_ai::is_layer(layer) && !matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)) {')
         replace(panels,'                } else if let LayerContent::Adjustment(adj) = &layer.content {',
             '                } else if crate::genstudio_ai_ui::properties(app, ui, layer) {\n                } else if let LayerContent::Adjustment(adj) = &layer.content {')
-    replace(panels,'    let is_adjustment = matches!(layer.content, LayerContent::Adjustment(_));',
-        '    if crate::genstudio_ai_ui::properties(app, ui, layer) { return; }\n    let is_adjustment = matches!(layer.content, LayerContent::Adjustment(_));')
+    if not modern:
+        replace(panels,'    let is_adjustment = matches!(layer.content, LayerContent::Adjustment(_));',
+            '    if crate::genstudio_ai_ui::properties(app, ui, layer) { return; }\n    let is_adjustment = matches!(layer.content, LayerContent::Adjustment(_));')
     stamp.write_text("Selection Ai Fill layers and persistent gallery\n",encoding="utf-8")

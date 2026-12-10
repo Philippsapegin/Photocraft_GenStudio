@@ -60,7 +60,8 @@ def import_core(cpu=False, core=CORE):
 
 
 class DirectPipeline:
-    def __init__(self, models, text_encoder="", vae="", *, components=None):
+    def __init__(self, models, text_encoder="", vae="", *, components=None, core=None):
+        self.core = Path(core) if core is not None else CORE
         self.models = Path(models)
         self.components = validate_components(components if components is not None else {"textEncoder": text_encoder, "vae": vae})
         self.text_encoder, self.vae = self.components["textEncoder"], self.components["vae"]
@@ -70,8 +71,10 @@ class DirectPipeline:
         problems = [f"Missing dependency: {name}" for name in
                     ("torch", "transformers", "safetensors", "comfy_kitchen", "einops", "scipy")
                     if importlib.util.find_spec(name) is None]
-        if not (CORE / "comfy/sd.py").is_file():
-            problems.append("Direct model library is missing. Run scripts/Setup-Direct.ps1.")
+        if not (self.core / "comfy/sd.py").is_file():
+            problems.append("The selected model library is missing: " + str(self.core))
+        if not (self.core / "comfy/text_encoders/qwen_image21.py").is_file():
+            problems.append("The selected Comfy library does not support Qwen Image. Update ComfyUI.")
         try:
             resolve_components(self.models, self.components)
         except (ValueError, OSError) as error:
@@ -86,7 +89,7 @@ class DirectPipeline:
         if problems:
             raise RuntimeError("\n".join(problems))
         files = resolve_components(self.models, self.components)
-        sd, _ = import_core()
+        sd, _ = import_core(core=self.core)
         import comfy.utils
         progress("Loading Qwen Image 2.1 components…")
         model = sd.load_diffusion_model(files["diffusion_model"]["path"], disable_dynamic=True)

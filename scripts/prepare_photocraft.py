@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse
 import json
+import re
 import shutil
 import sys
 
@@ -16,7 +17,7 @@ import prepare_segmentation
 import prepare_photocraft_012
 import prepare_updates
 import prepare_palette
-from photocraft_source import source_view
+from photocraft_source import source_view, preserve_unchanged_files
 
 
 def replace(path, old, new):
@@ -29,10 +30,13 @@ def replace(path, old, new):
     path.write_text(text.replace(old, new), encoding="utf-8")
 
 
+@preserve_unchanged_files
 def prepare(source):
     from prepare_craft_i18n import prepare as prepare_i18n
     prepare_i18n(source)
-    if not (source / 'crates/engine/src/cmd.rs').is_file():
+    import prepare_photocraft_024
+    prepare_photocraft_024.before(source)
+    if not any((source / p).is_file() for p in ('crates/engine/src/cmd.rs', 'crates/engine-core/src/cmd.rs')):
         raise RuntimeError('This development integration requires the current PhotoCraft source layout. Use the matching older GenGate release source for earlier editors.')
     source = source_view(source)
     prepare_photocraft_012.before(source)
@@ -54,9 +58,14 @@ def prepare(source):
     # The generation workspace stays under Filter > Plug-ins; its configuration
     # lives in the editor's Preferences alongside the other settings sections.
     prefs = engine / "prefs.rs"
-    replace(prefs, 'let mut v: Value = serde_json::from_str(s).map_err(|e| format!("preferences: {e}"))?;',
-            'let mut v: Value = serde_json::from_str(s).map_err(|e| format!("preferences: {e}"))?;\n        crate::genstudio::reconcile_prefs(&mut v);')
+    reconcile = 'crate::genstudio::reconcile_prefs(&mut v);'
+    if reconcile not in prefs.read_text(encoding="utf-8"):
+        parse_json = 'let mut v: Value = serde_json::from_str(s).map_err(|e| format!("preferences: {e}"))?;'
+        replace(prefs, parse_json, f'{parse_json}\n    {reconcile}')
     existing = prefs.read_text(encoding="utf-8")
+    existing = re.sub(rf'(^[ \t]*{re.escape(reconcile)}\n)(?:[ \t]*{re.escape(reconcile)}\n)+', r'\1', existing, flags=re.MULTILINE)
+    existing = existing.replace('"genStudio.engine" => &["comfy", "direct"]', '"genStudio.engine" => &["comfy", "direct", "comfyPython"]')
+    existing = existing.replace('"genStudio.comfyStartup" | "genStudio.directStartup" =>', '"genStudio.comfyStartup" | "genStudio.directStartup" | "genStudio.comfyPythonStartup" =>')
     plugin_label = "Plugins" if '("plugIns", "Plugins")' in existing else "Plug-ins"
     existing = existing.replace('pub const SECTIONS: [(&str, &str); 18]', 'pub const SECTIONS: [(&str, &str); 19]')
     if '    ("genStudio", "Gen Studio"),' not in existing:
@@ -65,8 +74,8 @@ def prepare(source):
     prefs.write_text(existing, encoding="utf-8")
     menu_source = ui / "menus.rs"
     menu_text = menu_source.read_text(encoding="utf-8").replace('        "genstudio.open" | "genstudio.models.browse" => true,\n', '')
-    if plugin_label == "Plugins":
-        menu_text = menu_text.replace('&["Filter", "Plug-ins"]', '&["Filter", "Plugins"]')
+    # Preferences calls this Plugins; the native Filter submenu is Plug-ins.
+    menu_text = prepare_photocraft_012.plugin_menu(menu_text)
     enabled_line='        "genstudio.open" | "genstudio.models.browse" | "genstudio.progress.set" => true,'
     if enabled_line not in menu_text:
         anchor = '        "window.panel.activate" | "window.panel.layout"' + (' | "ui.dock"' if '"window.panel.layout" | "ui.dock"' in menu_text else '') + ' => true,'
@@ -96,6 +105,7 @@ def prepare(source):
         prepare_photocraft_012.after(source)
         prepare_palette.prepare(Path(source), replace)
         prepare_updates.prepare(source, replace)
+        prepare_photocraft_024.after(Path(source))
         return
     replace(engine / "lib.rs", "pub mod plugin_cmds;", "pub mod plugin_cmds;\npub mod genstudio;")
     replace(engine / "lib.rs", "pub struct Session {", "pub struct Session {\n    pub gen_studio: genstudio::Runtime,")
@@ -120,6 +130,7 @@ def prepare(source):
     prepare_photocraft_012.after(source)
     prepare_palette.prepare(Path(source), replace)
     prepare_updates.prepare(source, replace)
+    prepare_photocraft_024.after(Path(source))
 
 
 def prepare_remove(engine, ui):
@@ -149,9 +160,13 @@ def prepare_remove(engine, ui):
     replace(ui / "state.rs", "            remove_new_layer: false,", "            remove_new_layer: false,\n            remove_use_qwen: false,")
     replace(ui / "retouch_ui.rs", 'json!({"sampleAllLayers": o.sample_all_layers, "newLayer": o.remove_new_layer})',
             'json!({"sampleAllLayers": o.sample_all_layers, "newLayer": o.remove_new_layer, "useQwen": o.remove_use_qwen})')
-    replace(ui / "retouch_ui.rs", '            crate::widgets::checkbox(ui, &mut o.remove_new_layer, tl!("Create a new layer"));',
-            '            crate::widgets::checkbox(ui, &mut o.remove_use_qwen, "Use Qwen");\n            crate::widgets::checkbox(ui, &mut o.remove_new_layer, tl!("Create a new layer"));')
-    if 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke),' in (ui / 'tool_reset.rs').read_text(encoding='utf-8'):
+    if not (ui / 'tools/retouch_ui/bar/heal.rs').is_file():
+        replace(ui / "retouch_ui.rs", '            crate::widgets::checkbox(ui, &mut o.remove_new_layer, tl!("Create a new layer"));',
+                '            crate::widgets::checkbox(ui, &mut o.remove_use_qwen, "Use Qwen");\n            crate::widgets::checkbox(ui, &mut o.remove_new_layer, tl!("Create a new layer"));')
+    if 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract),' in (ui / 'tool_reset.rs').read_text(encoding='utf-8'):
+        replace(ui / 'tool_reset.rs', 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract),',
+                'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract, remove_use_qwen),')
+    elif 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke),' in (ui / 'tool_reset.rs').read_text(encoding='utf-8'):
         replace(ui / 'tool_reset.rs', 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke),',
                 'Tool::Remove => reset!(sample_all_layers, remove_new_layer, remove_after_each_stroke, remove_use_qwen),')
     else:

@@ -12,7 +12,7 @@ import subprocess
 import uuid
 
 FILES = ("photocraft.exe", "photocraft-cli.exe")
-MAX_BINARY = 256 * 1024 * 1024
+MAX_BINARY = 512 * 1024 * 1024
 
 
 def is_link(path):
@@ -186,7 +186,7 @@ def recover(host, profile):
         return
     plan = read(journal)
     allowed = {host / name for name in FILES} | {
-        host / "runtime/config.photocraft.json", state_path(host), profile / "preferences.json"}
+        host / "runtime/config.photocraft.json", state_path(host), profile / "preferences.json", profile / "config.toml"}
     if isinstance(plan, dict):
         from .installation import ROOT_FILES, pending
         root = Path(plan.get("installationRoot", "")).resolve()
@@ -321,13 +321,14 @@ def apply(package, host, settings, preferences, profile, version, *, installatio
                 raise ValueError("PhotoCraft updated during setup. Retry when the update is finished.")
             config = host / "runtime/config.photocraft.json"
             prefs = profile / "preferences.json"
-            previous_preferences = read(prefs) if prefs.exists() else {}
+            from . import preferences as editor_preferences
+            previous_preferences = editor_preferences.read(profile)
             new_state = {"format": 1, "version": version, "host": str(host), "profile": str(profile),
                          "package": str(package.resolve()), "runtime": settings["runtimeRoot"],
                          "patchId": entry["id"], "hostVersion": entry["hostVersion"], "files": entry["files"],
                          "previousGenStudio": old.get("previousGenStudio", previous_preferences.get("genStudio")),
                          "previousConfig": old.get("previousConfig", config.read_text(encoding="utf-8") if config.exists() else None)}
-            changes = [(config, encoded(settings)), (prefs, encoded(preferences)), *prepared,
+            changes = [(config, encoded(settings)), *editor_preferences.changes(profile, settings, preferences), *prepared,
                        (state_path(host), encoded(new_state))]
             if installation_changes is not None:
                 changes = [*installation_changes(new_state), *changes]
@@ -367,7 +368,8 @@ def restore(host):
             elif current != spec["baseSha256"]:
                 retained.append(name)
         prefs = profile / "preferences.json"
-        values = read(prefs) if prefs.exists() else {}
+        from . import preferences as editor_preferences
+        values = editor_preferences.read(profile)
         if values.get("genStudio", {}).get("runtimeRoot") == state["runtime"]:
             previous = state["previousGenStudio"]
             if isinstance(previous, dict) and previous.get('runtimeRoot'):
@@ -379,7 +381,7 @@ def restore(host):
                 values.pop("genStudio", None)
             else:
                 values["genStudio"] = previous
-            changes.append((prefs, encoded(values)))
+            changes.extend(editor_preferences.changes(profile, previous, values))
         config = host / "runtime/config.photocraft.json"
         if config.exists() and read(config).get("runtimeRoot") == state["runtime"]:
             changes.append((config, state["previousConfig"].encode("utf-8") if state["previousConfig"] is not None else None))
@@ -466,7 +468,8 @@ def ensure_current(host):
     entry, _, current = choose_patch(host, catalog_for(Path(state["package"])))
     if all(current[name] == entry["files"][name]["targetSha256"] for name in FILES):
         return {"state": "applied", "hostVersion": entry["hostVersion"]}
-    prefs = read(profile / "preferences.json")
+    from . import preferences as editor_preferences
+    prefs = editor_preferences.read(profile)
     settings = previous_settings(host, prefs)
     if not settings:
         raise ValueError("GenGate settings are missing. Reinstall the compatible add-on to configure it again.")

@@ -14,7 +14,7 @@ pub fn service() -> CheckFn {
 
 fn check() -> CheckResult {
     let http=craft_update::Http::new("GenGate/Update")?;
-    match craft_update::check_for_update(&APP,&http,VERSION)? {
+    match craft_update::check_for_update(&APP,&http,VERSION).map_err(|error|error.to_string())? {
         Some(found) => release(&found.tag,VERSION),
         None => Ok(None),
     }

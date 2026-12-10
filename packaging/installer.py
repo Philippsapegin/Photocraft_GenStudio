@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 
-VERSION = "0.10.2"
+VERSION = "0.10.3"
 REPOSITORY = "https://github.com/Philippsapegin/Photocraft_GenStudio"
 
 
@@ -220,9 +220,9 @@ def engine_request(request, previous):
             existing = ""
     else:
         existing = ""
-    active = "direct" if direct else "comfy"
-    if direct and previous.get("engine") == "comfy" and (comfy or previous.get("comfyPython")):
-        active = "comfy"
+    active = "direct" if direct else "comfyPython"
+    if previous.get("engine") in ("comfy", "comfyPython") and (comfy or previous.get("comfyPython")):
+        active = previous["engine"]
     return {**request, "engine": active, "configureComfy": comfy, "comfyDir": folder,
             "comfyPython": python, "python": existing, "newRuntime": direct and not existing}
 
@@ -277,7 +277,8 @@ def _install_locked(request, bundle, manifest, destination, host, profile, short
     from genstudio import editor_patch
     prefs_path = profile / "preferences.json"
     # Parse and validate everything before installing dependencies or patching files.
-    preferences = read_json(prefs_path) if prefs_path.exists() else {}
+    from genstudio import preferences as editor_preferences
+    preferences = editor_preferences.read(profile)
     if not isinstance(preferences, dict):
         raise ValueError("Existing preferences are invalid. Back up Profile/preferences.json before retrying.")
     old_settings = editor_patch.previous_settings(host, preferences)
@@ -285,17 +286,17 @@ def _install_locked(request, bundle, manifest, destination, host, profile, short
         from genstudio.setup_state import for_host
         old_settings = for_host(host, str(destination)).get("settings", {})
     if request.get("migrationProfile"):
-        previous = read_json(Path(request["migrationProfile"]) / "preferences.json")
+        previous = editor_preferences.read(Path(request["migrationProfile"]))
         old_settings = previous.get("genStudio", old_settings)
     old_settings = old_settings if isinstance(old_settings, dict) else {}
     request = engine_request(request, old_settings)
     modern = "installDirect" in request
     engine = request.get("engine")
-    if engine not in ("direct", "comfy"):
-        raise ValueError("Choose Direct or ComfyUI.")
+    if engine not in ("direct", "comfy", "comfyPython"):
+        raise ValueError("Choose Direct, ComfyUI or ComfyUI Gate.")
     if not Path(request.get("modelsDir") or "__missing_models__").is_dir():
         raise ValueError("Choose an existing Models folder. An empty folder is allowed for later setup.")
-    configure_comfy = request["configureComfy"] if modern else engine == "comfy"
+    configure_comfy = request["configureComfy"] if modern else engine in ("comfy", "comfyPython")
     if configure_comfy and not (Path(request.get("comfyDir", "")) / "main.py").is_file():
         raise ValueError("Choose the ComfyUI folder containing main.py.")
     fresh = request["newRuntime"] if modern else engine == "direct" and request.get("newRuntime", False)
@@ -379,9 +380,10 @@ def _install_locked(request, bundle, manifest, destination, host, profile, short
             message = "Shortcut setup needs attention: " + str(error)
             warnings.append(message)
             report("NOTE: " + message)
-    if modern and not request["installDirect"]:
+    from genstudio.settings import TOOLS, for_tool
+    if all(for_tool(settings, tool)["engine"] == "comfy" for tool in TOOLS):
         report("ComfyUI model selection is controlled by its workflows.")
-        report("Installed. Open PhotoCraft GenGate, then Filter > Plugins > GenGate.")
+        report("Installed. Open PhotoCraft GenGate, then Filter > Plug-ins > GenGate.")
         return destination
     # File checks only: no model imports, no CUDA, no engine start.
     report("Checking the model folder without loading weights...")
@@ -399,7 +401,7 @@ def _install_locked(request, bundle, manifest, destination, host, profile, short
         message = "Models still need attention: " + str(error)
         warnings.append(message)
         report("NOTE: " + message)
-    report("Installed. Open PhotoCraft GenGate, then Filter > Plugins > GenGate.")
+    report("Installed. Open PhotoCraft GenGate, then Filter > Plug-ins > GenGate.")
     return destination
 
 

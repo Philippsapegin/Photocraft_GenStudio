@@ -7,7 +7,8 @@ from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_PATH = ROOT / "config.photocraft.json"
-ENGINES = ("comfy", "direct")
+ENGINES = ("comfy", "direct", "comfyPython")  # "comfy" remains the legacy Gate value.
+TOOLS = ("fill", "remove", "studio")
 MODEL = "qwen-image-2.1-turbo"
 POLICIES = ("off", "appStart", "firstRequest")
 
@@ -29,7 +30,9 @@ def defaults():
     return {"segmentation": dict(DEFAULTS), "reduceEditResolution": False,
             "model": MODEL, "textEncoder": "", "vae": "", "presets": {},
             "studioMode": "preset", "studioWorkflow": "", "fillWorkflow": "", "removeWorkflow": "",
-            "engine": "comfy", "comfyStartup": "firstRequest", "directStartup": "firstRequest",
+            "engine": "comfy", "fillEngine": None, "removeEngine": None, "studioEngine": None,
+            "studioWorkflowSource": "active", "comfyPythonStartup": "firstRequest",
+            "comfyStartup": "firstRequest", "directStartup": "firstRequest",
             "comfyUrl": old["comfy_url"], "comfyDir": old.get("comfy_dir", ""),
             "comfyPython": old.get("comfy_python", ""),
             "directPython": old.get("comfy_python") or default_direct_python(),
@@ -61,6 +64,10 @@ def validate(value):
         raise ValueError("Unknown model preset settings.")
     result["presets"] = {key: validate_components(item) for key, item in presets.items()}
     for key, item in result.items():
+        if key in (tool + "Engine" for tool in TOOLS):
+            if item is not None and item not in ENGINES:
+                raise ValueError("Unknown tool engine: " + key)
+            continue
         if key == "reduceEditResolution":
             if not isinstance(item, bool):
                 raise ValueError("Reduce edit resolution must be a checkbox value.")
@@ -73,9 +80,11 @@ def validate(value):
         raise ValueError("Unknown engine.")
     if result["studioMode"] not in ("preset", "workflow"):
         raise ValueError("Unknown Studio processing mode.")
+    if result["studioWorkflowSource"] not in ("active", "file"):
+        raise ValueError("Choose Active or File for the Studio workflow.")
     from .models import specification
     specification(result["model"])
-    if any(result[key] not in POLICIES for key in ("comfyStartup", "directStartup")):
+    if any(result[key] not in POLICIES for key in ("comfyStartup", "directStartup", "comfyPythonStartup")):
         raise ValueError("Unknown automatic start policy.")
     url = urlparse(result["comfyUrl"])
     if (url.scheme != "http" or url.hostname not in ("localhost", "127.0.0.1", "::1")
@@ -87,6 +96,12 @@ def validate(value):
     except ValueError:
         raise ValueError("ComfyUI address must contain a valid port.") from None
     return result
+
+
+def for_tool(settings, tool):
+    if tool not in TOOLS:
+        raise ValueError("Unknown generation tool.")
+    return {**settings, "engine": settings.get(tool + "Engine") or settings["engine"]}
 
 
 def component_defaults():

@@ -33,7 +33,9 @@ pub fn model_spec(id: &str) -> Option<ModelSpec> {
 pub enum Engine {
     #[default]
     #[serde(rename = "comfy")]
-    Comfy,
+    ComfyGate,
+    #[serde(rename = "comfyPython")]
+    ComfyPython,
     #[serde(rename = "direct")]
     Direct,
 }
@@ -98,6 +100,11 @@ pub struct Settings {
     pub vae: String,
     pub presets: std::collections::BTreeMap<String, PresetComponents>,
     pub engine: Engine,
+    pub fill_engine: Option<Engine>,
+    pub remove_engine: Option<Engine>,
+    pub studio_engine: Option<Engine>,
+    pub studio_workflow_source: String,
+    pub comfy_python_startup: Startup,
     pub studio_mode: String,
     pub studio_workflow: String,
     pub fill_workflow: String,
@@ -161,7 +168,12 @@ impl Default for Settings {
             text_encoder: string("textEncoder"),
             vae: string("vae"),
             presets: v.get("presets").and_then(|value| serde_json::from_value(value.clone()).ok()).unwrap_or_default(),
-            engine: if v.get("engine").and_then(Value::as_str) == Some("direct") { Engine::Direct } else { Engine::Comfy },
+            engine: v.get("engine").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
+            fill_engine: v.get("fillEngine").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten(),
+            remove_engine: v.get("removeEngine").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten(),
+            studio_engine: v.get("studioEngine").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten(),
+            studio_workflow_source: v.get("studioWorkflowSource").and_then(Value::as_str).unwrap_or("active").into(),
+            comfy_python_startup: Startup::FirstRequest,
             studio_mode: v.get("studioMode").and_then(Value::as_str).unwrap_or("preset").to_owned(),
             studio_workflow: string("studioWorkflow"),
             fill_workflow: string("fillWorkflow"),
@@ -196,7 +208,16 @@ fn read_installed_defaults(path: &std::path::Path) -> Option<Value> {
 
 impl Settings {
     pub fn workflow_mode(&self) -> bool {
-        self.engine == Engine::Comfy
+        self.engine_for("studio") == Engine::ComfyGate
+    }
+    pub fn engine_for(&self, tool: &str) -> Engine {
+        match tool { "fill" => self.fill_engine, "remove" => self.remove_engine, "studio" => self.studio_engine, _ => None }.unwrap_or(self.engine)
+    }
+    pub fn uses_engine(&self, engine: Engine) -> bool {
+        ["fill", "remove", "studio"].into_iter().any(|tool| self.engine_for(tool) == engine)
+    }
+    pub fn uses_presets(&self) -> bool {
+        ["fill", "remove", "studio"].into_iter().any(|tool| self.engine_for(tool) != Engine::ComfyGate)
     }
     pub fn components(&self) -> PresetComponents {
         self.presets.get(&self.model).cloned().unwrap_or_else(|| {
@@ -213,13 +234,15 @@ impl Settings {
     }
     pub fn startup(&self) -> Startup {
         match self.engine {
-            Engine::Comfy => self.comfy_startup,
+            Engine::ComfyGate => self.comfy_startup,
+            Engine::ComfyPython => self.comfy_python_startup,
             Engine::Direct => self.direct_startup,
         }
     }
     pub fn startup_mut(&mut self) -> &mut Startup {
         match self.engine {
-            Engine::Comfy => &mut self.comfy_startup,
+            Engine::ComfyGate => &mut self.comfy_startup,
+            Engine::ComfyPython => &mut self.comfy_python_startup,
             Engine::Direct => &mut self.direct_startup,
         }
     }
@@ -252,6 +275,7 @@ impl Settings {
         if model_spec(&self.model).is_none() {
             return Err("Unsupported model".into());
         }
+        if !matches!(self.studio_workflow_source.as_str(), "active" | "file") { return Err("Choose Active or File for Studio workflow".into()); }
         if !matches!(self.studio_mode.as_str(), "preset" | "workflow") {
             return Err("Choose Preset or ComfyUI workflow for Studio".into());
         }
@@ -424,7 +448,7 @@ fn begin(s: &mut Session, action: &'static str, event: &'static str) -> Result<V
     if action == "ensure" {
         let allowed = settings.startup() == Startup::AppStart || event == "request" && settings.startup() == Startup::FirstRequest;
         // A running engine remains usable even with automatic startup off: the host decides.
-        if event == "appStart" && !allowed {
+        if event == "appStart" && !allowed && ![self::Engine::Direct, self::Engine::ComfyPython, self::Engine::ComfyGate].into_iter().any(|engine| settings.uses_engine(engine) && match engine { Engine::Direct => settings.direct_startup, Engine::ComfyPython => settings.comfy_python_startup, Engine::ComfyGate => settings.comfy_startup } == Startup::AppStart) {
             return Ok(snapshot(s));
         }
     }
@@ -504,6 +528,24 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn engine_overrides_preserve_legacy_gate_and_roundtrip_independently() {
+        let mut settings: Settings = serde_json::from_value(json!({"engine":"comfy"})).unwrap();
+        assert!(settings.workflow_mode());
+        assert!(!settings.uses_presets());
+        settings.fill_engine = Some(Engine::ComfyPython);
+        settings.remove_engine = Some(Engine::Direct);
+        settings.studio_workflow_source = "file".into();
+        settings.studio_workflow = "studio.json".into();
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["fillEngine"], "comfyPython");
+        let settings: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.engine_for("fill"), Engine::ComfyPython);
+        assert_eq!(settings.engine_for("remove"), Engine::Direct);
+        assert_eq!(settings.engine_for("studio"), Engine::ComfyGate);
+        assert!(settings.uses_presets());
+        assert!(serde_json::from_value::<Settings>(json!({"studioEngine":"invalid"})).is_err());
+    }
     #[test]
     fn preset_components_roundtrip_preserves_each_family_and_legacy_choices() {
         let mut settings = Settings { text_encoder: "old-encoder.safetensors".into(), vae: "old-vae.safetensors".into(), ..Default::default() };

@@ -1,5 +1,5 @@
 param([switch]$SkipClone, [switch]$SkipBuild, [string]$Python = '',
-      [ValidateSet('0.17.0','0.18.0','0.19.0','0.20.1','0.20.2','0.21.0','0.22.0','0.23.1')][string]$HostVersion = '0.23.1', [string]$TargetDir = '')
+      [ValidateSet('0.17.0','0.18.0','0.19.0','0.20.1','0.20.2','0.21.0','0.22.0','0.23.1','0.24.4')][string]$HostVersion = '0.24.4', [string]$TargetDir = '')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $sourceName = if ($HostVersion -eq '0.8.2') { 'photocraft-source' } else { 'photocraft-' + $HostVersion }
@@ -31,17 +31,19 @@ if (-not $SkipBuild) {
         $env:CRAFT_FONTS_DIR = [string]$fontRoot
         $env:CRAFT_FONTS_REQUIRED = '1'
     }
+    $formatPackages = @('-p','photocraft-engine','-p','photocraft-ui-egui','-p','photocraft','-p','photocraft-cli')
+    if (Test-Path -LiteralPath (Join-Path $source 'crates/engine-core/Cargo.toml')) { $formatPackages += @('-p','photocraft-engine-core','-p','photocraft-engine-paint') }
     Push-Location $source
     try {
         # Formatting the whole growing workspace can exceed Windows' command-line
         # limit. These are the only crates modified by the integration.
-        cargo fmt -p photocraft-engine -p photocraft-ui-egui -p photocraft -p photocraft-cli
+        cargo fmt @formatPackages
         if ($LASTEXITCODE) { throw 'Could not format the integration.' }
         # Resolve hooks anchored in the newly formatted generated sections. A
         # fresh upstream checkout and an already prepared checkout must converge.
         & $Python (Join-Path $PSScriptRoot 'prepare_photocraft.py') $source
         if ($LASTEXITCODE) { throw 'Could not finish the native integration.' }
-        cargo fmt -p photocraft-engine -p photocraft-ui-egui -p photocraft -p photocraft-cli
+        cargo fmt @formatPackages
         if ($LASTEXITCODE) { throw 'Could not format the completed integration.' }
         # Keep peak compiler memory bounded on the same machine that runs the image editor.
         $env:CARGO_PROFILE_RELEASE_LTO = 'false'

@@ -286,7 +286,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         loras,
         workflow:None,
         seed:None,
-        engine:Some(crate::genstudio::Engine::Direct),
+        engine:Some(settings.engine_for("studio")),
     };
     let target = s.active().map(|st| st.doc.id);
     let template = s.active().map(|st| (*st.doc).clone()).unwrap_or_else(|| {
@@ -322,7 +322,7 @@ fn prepare_workflow_results(output:crate::genstudio_workflow::Output,template:ph
     let mut layers=Vec::new();
     for row in output.images {
         let meta=Generation{model:"workflow".into(),prompt:row.record.prompt.clone(),compiled_prompt:row.record.prompt,negative_prompt:row.record.negative_prompt,width:row.record.width,height:row.record.height,
-            loras:row.record.loras,workflow:Some(output.workflow.clone()),seed:Some(row.record.seed),engine:Some(crate::genstudio::Engine::Comfy),..metadata.clone()};
+            loras:row.record.loras,workflow:Some(output.workflow.clone()),seed:Some(row.record.seed),engine:Some(crate::genstudio::Engine::ComfyGate),..metadata.clone()};
         let rect=photocraft_geom::Rect::new(0,0,meta.width as i32,meta.height as i32);
         let fmt=template.pixel_format();
         let mut layer=Layer::raster(&row.record.name,photocraft_color::PixelFormat::new(fmt.mode,fmt.sample,true));

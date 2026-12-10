@@ -11,8 +11,7 @@ A work-in-progress suite for [PhotoCraft](https://github.com/storytold/photocraf
 
 ## Features
 
-- **Two engines:** Direct for users without ComfyUI, and ComfyUI for preset editing and custom Studio workflows.
-- **ComfyUI workflows:** Studio runs the active graph open in ComfyUI, including unsaved changes; Ai Fill and Remove Brush use separate API workflow files. IN supplies both prompt texts, images and request values. Optional helpers apply selected LoRAs and native edit-step overrides. [Setup and ports](docs/COMFY_WORKFLOWS.md).
+- **Three engines:** Direct uses the built-in runtime; ComfyUI runs GenGate presets through your installed ComfyUI Python without a server; ComfyUI Gate connects custom workflows. Each tool can override the default engine. Studio Gate uses an active graph or a workflow file, with prompts, references, sizes, batch and LoRA Explorer through IN. [Setup and ports](docs/COMFY_WORKFLOWS.md).
 - **Floating Studio:** move the palette beyond the editor window or onto another monitor; its position and size are remembered.
 - **Custom dimensions:** enter exact output width and height in the aspect-ratio list. Repeat generation keeps your original references.
 - **Negative prompt:** Studio's Neg button splits the text area; both source texts are stored with generated layers and restored from them.
@@ -31,7 +30,7 @@ A work-in-progress suite for [PhotoCraft](https://github.com/storytold/photocraf
 
 | Tool | Where / what it does |
 | --- | --- |
-| **GenGate** | **Filter → Plugins → GenGate**. Text-to-image and reference-based generation, drag-and-drop references, prompt chips, batches and new layers. Works without an open document. |
+| **GenGate** | **Filter → Plug-ins → GenGate**. Text-to-image and reference-based generation, drag-and-drop references, prompt chips, batches and new layers. Works without an open document. |
 | **Ai Fill** | Floating prompt bar or **Edit → Ai Fill**. Generate inside a selection; keep prompts and variants in layer Properties. |
 | **AI Remove Brush** | Enable **Ai Fill** in the native Remove Tool. Paint an object to remove it; existing sampling and new-layer options still work. |
 | **AI selection** | **Select Subject**, **Sky** and **Remove Background** use the independent selection engine when enabled. |
@@ -52,12 +51,12 @@ Work in progress:
 
 **Windows x64 · NVIDIA CUDA GPU for local AI processing.**
 
-Download **[GenGate 0.10.2](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.10.2)** · [Windows add-on ZIP](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/download/v0.10.2/GenGate-0.10.2-windows-x64-addon.zip) · [SHA-256](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/download/v0.10.2/SHA256SUMS.txt).
+Download **[GenGate 0.10.3](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.10.3)** · [Windows add-on ZIP](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/download/v0.10.3/GenGate-0.10.3-windows-x64-addon.zip) · [SHA-256](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/download/v0.10.3/SHA256SUMS.txt).
 
-1. Install PhotoCraft separately. Extract **GenGate-0.10.2-windows-x64-addon.zip** and run **Setup.cmd**. This add-on contains binary patches and its local host, **no complete PhotoCraft editor**.
+1. Install PhotoCraft separately. Extract **GenGate-0.10.3-windows-x64-addon.zip** and run **Setup.cmd**. This add-on contains binary patches and its local host, **no complete PhotoCraft editor**.
 2. Select your existing **PhotoCraft folder**, a separate GenGate installation folder and a **Models folder**. Reuse your `ComfyUI/models` directory or create a separate one. Models are used in place, without duplicate downloads.
-3. **Install Direct engine** is enabled by default. It prepares a separate CUDA runtime (several GB) or reuses your previously configured compatible Direct runtime. Optionally select your **ComfyUI folder** and **ComfyUI Python** to configure both engines. Disable Direct only for a ComfyUI-only installation; both ComfyUI fields are then required. Choose the active engine later in PhotoCraft preferences.
-4. Save and close PhotoCraft before installing. Open **PhotoCraft** from Start or the desktop and choose a **Preset** in **Preferences → GenGate Settings**. Setup consolidates the editor shortcuts and removes old GenStudio/GenGate launcher duplicates. Engine startup can be off, on application launch, or on the first AI request.
+3. **Install Direct engine** is enabled by default. It prepares a separate CUDA runtime (several GB) or reuses your previously configured compatible Direct runtime. Optionally select your **ComfyUI folder** and **ComfyUI Python** for ComfyUI presets and ComfyUI Gate workflows. Both ComfyUI fields are required when Direct is disabled; a new installation then starts with ComfyUI presets. Updates preserve your existing engine choice. Choose the default engine and tool overrides in PhotoCraft preferences.
+4. Save and close PhotoCraft before installing. Open **PhotoCraft** from Start or the desktop and choose an **Engine** in **Preferences → GenGate Settings**. Setup consolidates the editor shortcuts and removes old GenStudio/GenGate launcher duplicates. Engine startup can be off, on application launch, or on the first AI request.
 
 Run **Setup.cmd as your normal signed-in Windows user**, without **Run as administrator**. Keep the default GenGate folder under your own `%LOCALAPPDATA%\Programs`. When PhotoCraft is in Program Files or another protected folder, setup prepares a verified personal copy in `%LOCALAPPDATA%\Programs\ArtCraft\PhotoCraft-GenGate`, carries over your own profile, and points your PhotoCraft shortcut to that copy. The shared editor and other users' shortcuts stay unchanged. Direct is installed for the same account that will run generation.
 
@@ -65,11 +64,11 @@ For a fresh ArtCraft Launcher installation, selecting **portable ZIP** instead o
 
 You can run **Uninstall.cmd** from the installed folder or the complete extracted ZIP. Removal can optionally delete recovery backups after verifying the restored original executables. Only removal of a legacy system-wide patch may request administrator credentials; installing or updating the new personal copy does not.
 
-[Release notes](docs/RELEASE_NOTES_0.10.2.md).
+[Release notes](docs/RELEASE_NOTES_0.10.3.md).
 
-ComfyUI Studio runs the graph currently open in the browser. Ai Fill and Remove Brush have separate workflow files in Advanced. Explicit component choices override only titled GenGate loaders in the submitted graph copy; Automatic retains the graph's values. Update the nodes, restart ComfyUI and refresh its tab. [Setup, migration and LoRA wiring](docs/COMFY_WORKFLOWS.md).
+ComfyUI Gate Studio uses either the active browser graph or a workflow file. Ai Fill and Remove Brush have separate workflow files in Advanced. Gate model loading and sampling stay in the graph; Studio sends its prompts, images, dimensions, batch and LoRA Explorer selections through IN. For Gate, update the nodes, restart ComfyUI and refresh its tab. ComfyUI presets run directly through its Python without the server or browser. [Setup, migration and LoRA wiring](docs/COMFY_WORKFLOWS.md).
 
-**Compatibility (0.10.2 package):** official **PhotoCraft 0.23.1 Windows x64** binaries. For official PhotoCraft 0.22.0, use [GenGate 0.10.1](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.10.1); for 0.21.0, use [GenGate 0.10.0](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.10.0); for 0.20.2, use [GenGate 0.9.8](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.9.8); for 0.20.1, use [GenGate 0.9.7](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.9.7); for 0.18.0, use [GenGate 0.9.6](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.9.6); for 0.17.0, use [GenGate 0.9.5](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.9.5); for 0.16.0, use [GenGate 0.9.4](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.9.4). Other builds need separate patch adaptation. Setup checks file hashes and refuses unknown builds. It never downgrades an updated editor.
+**Compatibility (0.10.3 package):** official **PhotoCraft 0.24.4 Windows x64** binaries. For PhotoCraft 0.23.1, use [GenGate 0.10.2](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.10.2). For official PhotoCraft 0.22.0, use [GenGate 0.10.1](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.10.1); for 0.21.0, use [GenGate 0.10.0](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.10.0); for 0.20.2, use [GenGate 0.9.8](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.9.8); for 0.20.1, use [GenGate 0.9.7](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.9.7); for 0.18.0, use [GenGate 0.9.6](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.9.6); for 0.17.0, use [GenGate 0.9.5](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.9.5); for 0.16.0, use [GenGate 0.9.4](https://github.com/Philippsapegin/Photocraft_GenStudio/releases/tag/v0.9.4). Other builds need separate patch adaptation. Setup checks file hashes and refuses unknown builds. It never downgrades an updated editor.
 
 To update GenGate, close PhotoCraft and run Setup into the same **GenGate** folder. The editor's existing profile is preserved. The PhotoCraft shortcut checks for replaced editor files and reapplies a compatible patch; an unknown PhotoCraft update opens normally with a compatibility notice and requires an updated GenGate patch.
 
@@ -83,7 +82,7 @@ Run **Uninstall.cmd** in the GenGate folder to restore the original editor. Newe
 
 ![GenGate preferences](docs/images/2gengate-settings.jpg)
 
-Open **Edit → Preferences → GenGate Settings** to select the preset, active engine, model folder and startup policy. **Advanced** contains model components, workflow files and runtime paths. Constant LoRA and its optional Steps override apply to native editing tools; Studio retains its own generation recipe. AI selection has independent controls in the Segmentation section.
+Open **Edit → Preferences → GenGate Settings** to choose the default engine and startup policy. **Advanced** contains per-tool engine choices, workflow files and runtime paths. Presets and model controls appear for Direct and ComfyUI preset tools. Constant LoRA and its optional Steps override apply to native editing tools. AI selection has independent controls in the Segmentation section.
 
 ## Model files
 

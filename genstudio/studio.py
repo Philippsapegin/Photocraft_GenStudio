@@ -71,22 +71,29 @@ class StudioJobs:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="genstudio-full")
 
     def submit(self, body):
-        model = self.host.settings["model"]
-        from .comfy_workflow import enabled, parse_workflow
-        workflow = enabled(self.host.settings)
-        mode = (self.host.settings.get("studioMode", "preset"), self.host.settings.get("studioWorkflow", ""), self.host.settings.get("engine", "direct"))
+        host = self.host.for_tool("studio") if hasattr(self.host, "for_tool") else self.host
+        selected = host.settings
+        model = host.settings["model"]
+        from .comfy_workflow import enabled, parse_workflow, read_workflow
+        workflow = enabled(host.settings)
+        mode = (host.settings.get("studioMode", "preset"), host.settings.get("studioWorkflow", ""), host.settings.get("engine", "direct"))
         data = request(body, model, workflow=True) if workflow else request(body, model)
         if workflow:
             data["workflow"] = parse_workflow(body["workflowGraph"]) if "workflowGraph" in body else None
             data["workflowPath"] = ""
+            if selected["studioWorkflowSource"] == "file":
+                if not selected["studioWorkflow"]:
+                    raise ValueError("Choose a Studio workflow file in GenGate Settings.")
+                data["workflow"] = read_workflow(selected["studioWorkflow"])
+                data["workflowPath"] = selected["studioWorkflow"]
         from .lora import validate_studio
         if data['loras'] and not workflow:
-            validate_studio(data['loras'], self.host.settings['modelsDir'])
+            validate_studio(data['loras'], host.settings['modelsDir'])
         # Publish the queued job under the same lock used by /engine changes.
         # Validation may decode large images, so do it before taking that lock,
         # then reject a concurrent model change rather than using the wrong one.
-        with self.host.lock, self.lock:
-            if self.host.settings["model"] != model or mode != (self.host.settings.get("studioMode", "preset"), self.host.settings.get("studioWorkflow", ""), self.host.settings.get("engine", "direct")):
+        with self.host.lock, host.lock, self.lock:
+            if host.settings != selected or (hasattr(self.host, "for_tool") and self.host.for_tool("studio") is not host) or host.settings["model"] != model or mode != (host.settings.get("studioMode", "preset"), host.settings.get("studioWorkflow", ""), host.settings.get("engine", "direct")):
                 raise ValueError("The selected model changed. Submit the generation again.")
             active = [job for job in self.jobs.values() if job.state not in TERMINAL]
             if len(active) >= 4:
@@ -98,10 +105,11 @@ class StudioJobs:
                 del self.jobs[key]
             job = Job(uuid.uuid4().hex)
             self.jobs[job.id] = job
-            self.pool.submit(self.run, job, data)
+            self.pool.submit(self.run, job, data, host)
             return job
 
-    def run(self, job, data):
+    def run(self, job, data, host=None):
+        host = host or self.host
         images = []
         def progress(message):
             with self.lock:
@@ -114,7 +122,7 @@ class StudioJobs:
                 raise Cancelled()
             job.state = "running"
             if "workflow" in data:
-                result = self.host.generate_workflow(data["workflow"], data, job.cancel, progress)
+                result = host.generate_workflow(data["workflow"], data, job.cancel, progress)
                 if job.cancel.is_set():
                     raise Cancelled()
                 with self.lock:
@@ -124,7 +132,7 @@ class StudioJobs:
             for index in range(data["batch"]):
                 if job.cancel.is_set():
                     raise Cancelled()
-                output = self.host.generate_studio(data["references"], data["seed"] + index,
+                output = host.generate_studio(data["references"], data["seed"] + index,
                     data["prompt"], data["width"], data["height"], job.cancel, progress,
                     **({'loras': data['loras']} if data['loras'] else {}),
                     **({'negative_prompt': data['negativePrompt']} if data['negativePrompt'] else {}))

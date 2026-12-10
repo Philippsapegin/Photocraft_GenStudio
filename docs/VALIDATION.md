@@ -1,5 +1,29 @@
 # Release validation
 
+## GenGate 0.10.3 / PhotoCraft 0.24.4 - 2026-12-10
+
+- Installed the official portable 0.24.4 build in isolation and checked its publisher and archive hash. The existing 0.10.2 setup refused that build before changing any files because its patch only supported 0.23.1. Reviewed the upstream notes after this deployment attempt.
+- Changes to verify on 0.24.4 include native Object Selection, Remove Brush, focus and drag across floating windows, Preferences and the automation bridge. The integration keeps the legacy JSON profile migration and writes its own section when the editor already has a TOML profile.
+- Python validation ran 296 cases with 13 tensor cases skipped in the lightweight host. The subsequent focused runs passed 62 installer, routing, profile and preparation cases and 21 overlay and recovery cases. Native core and paint passed 33 GenGate cases, including queued Remove, selection fill and cancellation.
+- Native coverage passed 303 object-related cases, including Object Selection, and 32 Remove Brush cases. Another 23 focused GenGate cases covered selection and update handling.
+- Fresh preparation from the pinned tag succeeded. Repeating preparation after the duplicate migration hook fix preserved the generated profile migration file byte for byte.
+- After the Preferences and keyboard fixes, targeted tests passed for saving new model components, Apply and Cancel, and keeping a held Backspace in the prompt. The optimized editor and CLI passed the isolated MCP scenarios for engine routing, prompt and layer metadata, segmentation and palette geometry. Synthetic workers supplied the image and mask results.
+- Both binary deltas reconstructed the tested executables byte for byte. The ZIP passed its CRC and installation checks, including additive TOML settings, refresh, original restore and reinstall in a Unicode path. The package contains 2,575 manifest files and its SHA-256 is `3435a1df4953745168e4d137049b8db1ab2aedd204c38ebd956d7f1b3efbc9d7`.
+- The local editor was updated to PhotoCraft 0.24.4 and GenGate 0.10.3. Verified both installed executable hashes and preserved the selected ComfyUI Gate engine, model folder and existing Direct and ComfyUI interpreters.
+
+Evidence in `.runtime/release0103/` includes `upstream.json`, `baseline-deployment.json`, `python-tests-final.log`, `focused-resumed.log`, `overlay-recheck.log`, `native-genstudio-corrected.log`, `fresh-prepare-idempotence.exit`, `native-targeted-prompt-key-fix.exit`, `routing-live/report.json`, `smoke-segmentation-live.log` and `smoke-palette-isolated.log`.
+
+## Engine / Preferences rework (unreleased) - 2026-11-13
+
+- Three engine routes retain legacy `comfy` preferences as ComfyUI Gate and add `comfyPython` for built-in presets. Independent tool overrides, Studio Active/File source, hidden Gate preset components and generated-layer engine/source restoration have regression coverage.
+- Targeted Python coverage included 100 routing/lifecycle/transport/model-adapter/preparation cases and 28 installer cases. Changed subsets were rerun after follow-up fixes; the final routing subset has eight passing cases, including atomic rejection while a cancelled worker finishes. Installer coverage preserves the new engine, tool overrides and workflow source during updates.
+- Native GenGate coverage passed 33 engine and 47 UI cases. The menu test's obsolete Preferences-derived expectation was replaced with a comparison against native `plugin.install` and passed its focused rerun. Gate component visibility and restoration of Direct, ComfyUI Python, Gate Active and Gate File passed. All-target Clippy with warnings denied, dependency layers, panel commands, WASM and adversarial command panic-hunt checks passed.
+- The installed ComfyUI Python starts the new private worker for Qwen, FLUX and FIBO with the selected external library, a matching owner and an unloaded model. A separate CPU-only library/API check verified the three model-family interfaces without loading checkpoints or importing ComfyUI server/nodes. No GPU Python dependencies or ComfyUI files were changed.
+- Official MCP with an isolated profile and synthetic pixels passed Ai Fill through ComfyUI Python, Remove Brush through Direct, and Studio through Direct, ComfyUI Python, Gate Active and Gate File. It checked native menu placement, result import, engine metadata and negative prompts. Gate-only, mixed-engine and ComfyUI-preset Preferences screenshots were inspected; workflow rows are bounded and aligned.
+- A local review launcher uses a separate copy of the user's preferences and the development runtime. The installed editor/profile and published 0.10.2 assets remain unchanged. Real inference through the new ComfyUI Python route has not been run; earlier accepted inference remains in [model validation](MODEL_VALIDATION.md).
+
+Evidence: `.runtime/engine-rework-python.log`, `engine-rework-installer.log`, `engine-rework-routing-final.log`, `engine-rework-native-final.log`, `engine-rework-menu-final.log`, `engine-rework-clippy-final.log`, `engine-rework-build-final.log`, `engine-rework-layers.log`, `engine-rework-panels.log`, `engine-rework-wasm.log`, `engine-rework-panic.log`, `comfy-python-readiness/` and `engine-rework-reviewed/report.json`.
+
 ## GenGate 0.10.2 / PhotoCraft 0.23.1 - 2026-11-12
 
 - Python: **278 tests, 265 passed, 13 skipped**. The full native editor/CLI/engine/UI run passed **10,984 tests**, ignored **43**, and exposed six failures. The Preferences adapter and initial prompt-bar placement were corrected; all six cases then passed within **127 focused tests** (11 GenGate settings, 99 native Preferences, 12 native layer transfers and five prompt-bar tests). Unaffected native suites were retained instead of repeated. Optimized HEIF editor/CLI, all-target Clippy with warnings denied, dependency layers, panel-command dispatch and WASM checks passed.

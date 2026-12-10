@@ -4,7 +4,7 @@ import json
 from http.server import ThreadingHTTPServer
 
 from genfill.server import Handler as JobHandler, JobManager
-from .lifecycle import EngineHost
+from .engines import EngineRouter
 from .settings import load, save, validate
 from . import VERSION
 from .processes import identity
@@ -79,7 +79,7 @@ class Handler(JobHandler):
 
 
 def create_server(settings=None, port=0, host=None):
-    host = host or EngineHost(settings or load())
+    host = host or EngineRouter(settings or load())
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.host = host
     server.identity = identity()

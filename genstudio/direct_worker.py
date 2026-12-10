@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import os
+from pathlib import Path
 import threading
 import uuid
 
@@ -19,18 +20,20 @@ from .processes import gpu_lease, release_gpu
 
 
 class Worker:
-    def __init__(self, model, text_encoder="", vae="", model_id=MODEL, *, components=None, owner=""):
+    def __init__(self, model, text_encoder="", vae="", model_id=MODEL, *, components=None, owner="", core=None):
         self.owner = owner
+        self.service = "genstudio-comfy-python" if core is not None else "genstudio-direct"
+        self.library = str(Path(core).resolve()) if core is not None else "bundled"
         specification(model_id)
         self.model_id = model_id
         if model_id == FIBO:
             from .fibo_pipeline import FiboPipeline
-            self.pipeline = FiboPipeline(model, text_encoder, vae, components=components)
+            self.pipeline = FiboPipeline(model, text_encoder, vae, components=components, core=core)
         elif model_id == FLUX:
             from .flux_pipeline import FluxPipeline
-            self.pipeline = FluxPipeline(model, text_encoder, vae, components=components)
+            self.pipeline = FluxPipeline(model, text_encoder, vae, components=components, core=core)
         else:
-            self.pipeline = DirectPipeline(model, text_encoder, vae, components=components)
+            self.pipeline = DirectPipeline(model, text_encoder, vae, components=components, core=core)
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="genstudio-direct")
         self.jobs = {}
         self.lock = threading.RLock()
@@ -43,8 +46,8 @@ class Worker:
         with self.lock:
             loaded = self.pipeline.pipe is not None
             state = "error" if self.model_error else "loaded" if loaded else "loading" if self.loading else "unloaded"
-            return {"service": "genstudio-direct", "ready": not problems,
-                    "owner": self.owner, "inpaint_protocol": 2, "fill_protocol": 1, "model": self.model_id,
+            return {"service": self.service, "ready": not problems,
+                    "owner": self.owner, "library": self.library, "inpaint_protocol": 2, "fill_protocol": 1, "model": self.model_id,
                     "studio_protocol": 3, "components": self.pipeline.components,
                     "textEncoder": self.pipeline.text_encoder, "vae": self.pipeline.vae,
                     "modelsDir": str(self.pipeline.models.resolve()), "problems": problems,
@@ -74,7 +77,7 @@ class Worker:
             raise ValueError("Invalid prompt.")
         with self.lock:
             if any(job["state"] not in ("done", "error", "cancelled") for job in self.jobs.values()):
-                raise ValueError("Direct engine is busy.")
+                raise ValueError("The AI engine is busy.")
             self.jobs.clear()
             uid = uuid.uuid4().hex
             job = {"id": uid, "state": "queued", "message": "Queued", "cancel": threading.Event()}
@@ -185,8 +188,9 @@ def main():
     parser.add_argument("--components", type=json.loads)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--owner", required=True)
+    parser.add_argument("--comfy-dir", default=None)
     args = parser.parse_args()
-    worker = Worker(args.models, args.text_encoder, args.vae, args.model, components=args.components, owner=args.owner)
+    worker = Worker(args.models, args.text_encoder, args.vae, args.model, components=args.components, owner=args.owner, core=args.comfy_dir)
     problems = worker.pipeline.check()
     if problems:
         raise SystemExit("\n".join(problems))

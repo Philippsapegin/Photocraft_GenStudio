@@ -232,7 +232,11 @@ class WorkflowTests(unittest.TestCase):
                 packet = {"protocol": bridge.PROTOCOL, "request_id": uid, "images": [{"image": descriptor, "mask": {**descriptor, "filename": "GenGate-" + uid + "-mask.png"}, "prompt": "new prompt", "name": "Workflow", "seed": 12, "loras": []}]}
                 return {"outputs": {"14": {"images": [{"filename": "unrelated.png"}]}, "return": {"gengate": [packet]}}}
         data = {"prompt": "input", "references": [], "seed": 7, "width": 1024, "height": 1024, "batch": 1, "loras": [], "workflowPath": "fixture.json"}
-        result = bridge.generate(Client(), bridge.parse_workflow(graph()), data, {}, threading.Event(), lambda _: None)
+        selected = {**defaults(), "engine":"comfy", "presets":{defaults()["model"]:{"modelFile":"do-not-inject.safetensors", "constantLora":"unused.safetensors"}}}
+        original = bridge.parse_workflow(graph())
+        with patch("genstudio.workflow_components.apply", side_effect=AssertionError("Gate must never override workflow loaders")):
+            result = bridge.generate(Client(), original, data, {}, threading.Event(), lambda _: None, settings=selected)
+        self.assertEqual(original["graph"], graph())
         row = result["images"][0]
         self.assertEqual((row["width"], row["height"]), (17, 9))
         self.assertTrue(row["mask"]); self.assertEqual(row["prompt"], "input")

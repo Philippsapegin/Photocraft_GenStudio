@@ -6,6 +6,44 @@ The native module layout is retained; no facade files enter the Rust build.
 """
 from pathlib import Path
 import os
+import functools
+import hashlib
+import subprocess
+
+
+def preserve_unchanged_files(prepare):
+    """Keep generated source timestamps stable so Cargo rechecks only changes."""
+    @functools.wraps(prepare)
+    def run(source):
+        root = Path(source).resolve()
+        before = {}
+        if (root / '.git').exists():
+            names = subprocess.check_output(['git', '-C', str(root), 'ls-files', '-m', '-o', '--exclude-standard', '-z'])
+            paths = {root / name for name in names.decode('utf-8').split('\0') if name}
+            # Local framework and translation overlays can be git-ignored.
+            overlay = root / '.gengate-build'
+            if overlay.is_dir():
+                paths.update(path for path in overlay.rglob('*') if path.is_file())
+            for path in paths:
+                if path.is_file():
+                    stat = path.stat()
+                    before[path] = (hashlib.sha256(path.read_bytes()).digest(), stat.st_atime_ns, stat.st_mtime_ns)
+        try:
+            result = prepare(source)
+            if os.environ.get('GENGATE_FORMAT_PREPARED') == '1':
+                packages = ['photocraft-engine', 'photocraft-ui-egui', 'photocraft', 'photocraft-cli']
+                if (root / 'crates/engine-core/Cargo.toml').is_file():
+                    packages += ['photocraft-engine-core', 'photocraft-engine-paint']
+                args = ['cargo', 'fmt']
+                for package in packages:
+                    args += ['-p', package]
+                subprocess.run(args, cwd=root, check=True)
+            return result
+        finally:
+            for path, (digest, atime, mtime) in before.items():
+                if path.is_file() and path.stat().st_mtime_ns != mtime and hashlib.sha256(path.read_bytes()).digest() == digest:
+                    os.utime(path, ns=(atime, mtime))
+    return run
 
 
 GROUPS = {
@@ -35,6 +73,24 @@ class SourcePath(os.PathLike):
 
     def targets(self):
         relative = self.relative.as_posix()
+        split_engine = (self.root / 'crates/engine-core/src/lib.rs').is_file()
+        if split_engine and relative == 'crates/ui-egui/src/canvas.rs':
+            return [self.root / relative, self.root / 'crates/ui-egui/src/canvas/document_display.rs']
+        if split_engine and relative.startswith('crates/engine/'):
+            suffix = relative[len('crates/engine/'):]
+            if suffix == 'src/commands.rs':
+                return [self.root / 'crates/engine-core/src/genstudio_commands.rs']
+            if suffix.startswith('src/retouch_cmds'):
+                suffix = 'src/cmd/' + suffix[len('src/'):]
+                return [self.root / 'crates/engine-paint' / suffix]
+            if suffix.startswith('src/') and suffix[len('src/'):].split('/')[0].split('.')[0].endswith('_cmds'):
+                suffix = 'src/cmd/' + suffix[len('src/'):]
+            if relative in GROUPS:
+                paths = [self.root / p.replace('crates/engine/', 'crates/engine-core/') for p in GROUPS[relative]]
+                if suffix == 'src/prefs.rs':
+                    paths.append(self.root / 'crates/engine-core/src/prefs/saved.rs')
+                return paths
+            return [self.root / 'crates/engine-core' / suffix]
         prefix = 'crates/ui-egui/src/i18n/'
         if relative.startswith(prefix) and relative.endswith('.tsv'):
             from prepare_craft_i18n import catalog
@@ -110,4 +166,4 @@ class SourcePath(os.PathLike):
 
 def source_view(source):
     source = Path(source)
-    return SourcePath(source) if (source / 'crates/engine/src/cmd.rs').is_file() else source
+    return SourcePath(source) if any((source / p).is_file() for p in ('crates/engine/src/cmd.rs', 'crates/engine-core/src/cmd.rs')) else source
