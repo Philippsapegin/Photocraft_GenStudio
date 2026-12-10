@@ -1,5 +1,21 @@
 # GenGate project rules
 
+## PhotoCraft update workflow
+
+- First install the latest stable official PhotoCraft in an isolated validation
+  installation, preserving the user's working installation and profile.
+- Attempt to deploy GenGate onto that installed build before reviewing the
+  PhotoCraft changelog. Record the actual deployment result and any incompatibility.
+- Then review the PhotoCraft release notes since the currently supported version.
+  Identify changes that may affect GenGate and test those specific user scenarios
+  on the new PhotoCraft. Do not repeat unaffected compatibility checks.
+- Fix affected integration paths and rerun the failing or newly affected checks.
+  Use synthetic backends and isolated profiles unless real inference is explicitly
+  authorized. Keep normal build output in logs; inspect errors and final status.
+- After deployment and the affected scenarios pass, build and verify the release
+  package, update the user's installation, commit, push and publish the update when
+  the user has requested publication. Never publish a known incompatible package.
+
 ## Windows installation ownership
 
 - Setup and Direct belong to the signed-in desktop user. Do not elevate the
