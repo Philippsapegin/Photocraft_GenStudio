@@ -1,0 +1,255 @@
+diff --git a/crates/api/ai-gemini/src/fill.rs b/crates/api/ai-gemini/src/fill.rs
+index 1766cf1..70d9985 100644
+--- a/crates/api/ai-gemini/src/fill.rs
++++ b/crates/api/ai-gemini/src/fill.rs
+@@ -199,12 +199,21 @@ pub(crate) fn body(model: &str, request: &Request) -> Result<Value, AiError> {
+         },
+     };
+     let mut asked_size = None;
++    let mut aspect = None;
+     for (name, value) in &request.params {
+         match name.as_str() {
+             "image_size" => match value.as_str() {
+                 Some(s @ ("1K" | "2K" | "4K")) => asked_size = Some(s),
+                 _ => return Err(AiError::invalid("Gemini image_size must be 1K, 2K or 4K")),
+             },
++            "aspect_ratio" if request.capability.as_str() != "image.inpaint" => {
++                aspect = value
++                    .as_str()
++                    .filter(|value| RATIOS.iter().any(|(w, h)| *value == format!("{w}:{h}")));
++                if aspect.is_none() {
++                    return Err(AiError::invalid("Unsupported Gemini aspect ratio"));
++                }
++            }
+             _ => {
+                 return Err(AiError::unsupported(format!(
+                     "Gemini fill has no option called {name}"
+@@ -218,6 +227,36 @@ pub(crate) fn body(model: &str, request: &Request) -> Result<Value, AiError> {
+             "this Gemini model makes 1K pictures only; ask for 1K or leave the size out",
+         ));
+     }
++    if request.capability.as_str() != "image.inpaint" {
++        if prompt.trim().is_empty() {
++            return Err(AiError::invalid("Enter an image prompt"));
++        }
++        let editing = request.capability.as_str() == "image.edit";
++        let mut input = vec![json!({"type":"text", "text": prompt})];
++        let (width, height) = if editing {
++            let source = mask::inline(request, BOUNDS, InputRole::Source, "source image")?;
++            let media =
++                sniff(source).ok_or_else(|| AiError::invalid("Use a PNG, JPEG or WebP source"))?;
++            let (w, h) = craft_ai_media::image_size(source)
++                .ok_or_else(|| AiError::invalid("Invalid source image"))?;
++            BOUNDS.check(w, h)?;
++            input.push(json!({"type":"image","mime_type":media,"data":base64_encode(source)}));
++            (w, h)
++        } else {
++            (1024, 1024)
++        };
++        input.extend(
++            mask::references(request, BOUNDS, REFERENCES)?
++                .iter()
++                .map(|r| json!({"type":"image","mime_type":r.media,"data":base64_encode(r.data)})),
++        );
++        let (w, h) = nearest_ratio(width, height);
++        let default_aspect = format!("{w}:{h}");
++        return Ok(json!({"model":model,"input":input,"response_format":{
++            "type":"image","mime_type":"image/jpeg","aspect_ratio":aspect.unwrap_or(&default_aspect),
++            "image_size":size_token(model, asked_size, width, height),
++        }}));
++    }
+     let source = mask::inline(request, BOUNDS, InputRole::Source, "source image")?;
+     let media = sniff(source)
+         .ok_or_else(|| AiError::invalid("the source image is not a PNG, JPEG or WebP image"))?;
+diff --git a/crates/api/ai-gemini/src/fill/tests.rs b/crates/api/ai-gemini/src/fill/tests.rs
+index 38b784a..f0c7994 100644
+--- a/crates/api/ai-gemini/src/fill/tests.rs
++++ b/crates/api/ai-gemini/src/fill/tests.rs
+@@ -46,6 +46,45 @@ fn gray(w: u32, h: u32, v: u8) -> Vec<u8> {
+     png_of(w, h, ColorType::Grayscale, |_, _| vec![v])
+ }
+
++#[test]
++fn text_generation_sends_prompt_and_output_options_without_a_mask() {
++    let request = Request::new(CapabilityId::parse("image.generate").unwrap())
++        .with_input(InputRole::Prompt, Payload::text("Draw a blue circle"))
++        .with_param("aspect_ratio", json!("3:2"))
++        .with_param("image_size", json!("2K"));
++    let body = body("gemini-nano-banana-2.1", &request).unwrap();
++    assert_eq!(
++        body["input"],
++        json!([{"type":"text","text":"Draw a blue circle"}])
++    );
++    assert_eq!(body["response_format"]["aspect_ratio"], "3:2");
++    assert_eq!(body["response_format"]["image_size"], "2K");
++}
++
++#[test]
++fn editing_keeps_source_and_reference_order_without_inserting_a_mask() {
++    let source = gray(3, 2, 20);
++    let reference = gray(2, 3, 80);
++    let request = Request::new(CapabilityId::parse("image.edit").unwrap())
++        .with_input(
++            InputRole::Prompt,
++            Payload::text("Use the styling of the second image"),
++        )
++        .with_input(
++            InputRole::Source,
++            Payload::inline("image/png", source.clone()).unwrap(),
++        )
++        .with_input(
++            InputRole::Reference,
++            Payload::inline("image/png", reference.clone()).unwrap(),
++        );
++    let body = body("gemini-nano-banana-2.1", &request).unwrap();
++    assert_eq!(body["input"].as_array().unwrap().len(), 3);
++    assert_eq!(body["input"][1]["data"], base64_encode(&source));
++    assert_eq!(body["input"][2]["data"], base64_encode(&reference));
++    assert_eq!(body["response_format"]["aspect_ratio"], "3:2");
++}
++
+ #[test]
+ fn a_transparent_mask_becomes_opaque_white_where_to_fill() {
+     // PhotoCraft's mask: transparent and white where the fill goes, opaque black elsewhere.
+diff --git a/crates/api/ai-gemini/src/lib.rs b/crates/api/ai-gemini/src/lib.rs
+index 2c5242d..2f4a55f 100644
+--- a/crates/api/ai-gemini/src/lib.rs
++++ b/crates/api/ai-gemini/src/lib.rs
+@@ -184,7 +184,13 @@ impl GeminiProvider {
+         fill::MODELS
+             .iter()
+             .filter_map(|(id, label)| Some(ModelInfo::new(ModelId::new(*id).ok()?, *label)))
+-            .filter_map(|m| Some(m.with(fill_spec()?)))
++            .filter_map(|m| {
++                Some(
++                    m.with(fill_spec()?)
++                        .with(image_spec("image.generate", false)?)
++                        .with(image_spec("image.edit", true)?),
++                )
++            })
+             .collect()
+     }
+ }
+@@ -204,6 +210,39 @@ fn fill_spec() -> Option<CapabilitySpec> {
+     )
+ }
+
++fn image_spec(id: &str, editing: bool) -> Option<CapabilitySpec> {
++    let spec = CapabilitySpec::new(CapabilityId::parse(id).ok()?)
++        .accepting(InputRole::Prompt, 1)
++        .requiring(InputRole::Prompt)
++        .accepting(InputRole::Reference, ANY_NUMBER);
++    Some(if editing {
++        spec.accepting(InputRole::Source, 1)
++            .requiring(InputRole::Source)
++    } else {
++        spec
++    })
++}
++
++/// Checks the shape shared by model routing and submission.
++pub fn accepts_request(capability: &str, roles: &[InputRole], outputs: u32, stream: bool) -> bool {
++    let count = |role| roles.iter().filter(|r| **r == role).count();
++    let (source, mask, prompt) = (
++        count(InputRole::Source),
++        count(InputRole::Mask),
++        count(InputRole::Prompt),
++    );
++    let images = count(InputRole::Reference);
++    outputs == 1
++        && !stream
++        && roles.len() == source + mask + prompt + images
++        && match capability {
++            "image.inpaint" => source == 1 && mask == 1 && prompt <= 1,
++            "image.edit" => source == 1 && mask == 0 && prompt == 1,
++            "image.generate" => source == 0 && mask == 0 && prompt == 1,
++            _ => false,
++        }
++}
++
+ /// The count a spec gives an input the service limits itself: the largest the shared contract can
+ /// hold, so no check here refuses a request the service would take.
+ const ANY_NUMBER: u32 = u32::MAX;
+@@ -352,34 +391,17 @@ impl Provider for GeminiProvider {
+                 model.as_str()
+             )));
+         }
+-        if request.capability.as_str() != "image.inpaint" {
++        let roles: Vec<_> = request.inputs.iter().map(|input| input.role.clone()).collect();
++        if !accepts_request(
++            request.capability.as_str(),
++            &roles,
++            request.outputs,
++            request.stream,
++        ) {
+             return Err(AiError::unsupported(
+-                "this Gemini adapter only does Generative fill (image.inpaint)",
++                "Invalid inputs or output count for this Gemini image operation",
+             ));
+         }
+-        if request.outputs != 1 || request.stream {
+-            return Err(AiError::unsupported(
+-                "Gemini fill makes one picture per request and does not stream",
+-            ));
+-        }
+-        if let Some(other) = request.inputs.iter().find(|i| {
+-            !matches!(
+-                i.role,
+-                InputRole::Source | InputRole::Mask | InputRole::Prompt | InputRole::Reference
+-            )
+-        }) {
+-            return Err(AiError::unsupported(format!(
+-                "Gemini fill takes no {:?} input",
+-                other.role
+-            )));
+-        }
+-        for role in [InputRole::Source, InputRole::Mask, InputRole::Prompt] {
+-            if request.inputs.iter().filter(|i| i.role == role).count() > 1 {
+-                return Err(AiError::unsupported(format!(
+-                    "Gemini fill takes one {role:?} input"
+-                )));
+-            }
+-        }
+         for input in &request.inputs {
+             input.payload.check(&Limits::default())?;
+         }
+diff --git a/crates/app/ai-client/src/route_support.rs b/crates/app/ai-client/src/route_support.rs
+index 9f09a04..5bf5d85 100644
+--- a/crates/app/ai-client/src/route_support.rs
++++ b/crates/app/ai-client/src/route_support.rs
+@@ -147,28 +147,15 @@ pub(crate) fn vertex_check(query: &RouteQuery<'_>) -> RouteSupport {
+     }
+ }
+
+-/// Gemini fills only: one source, one mask, at most one prompt, any number of reference pictures
+-/// (the service says how many its model takes), one output, no streaming. Any well-formed Gemini
+-/// image model is taken, because `submit` takes one (see `GeminiProvider::model_allowed`), so a
+-/// list check would refuse a newer model that works.
+-/// Options are allowed: `image_size` is the one Gemini reads, and `submit` checks its value.
++/// Check Gemini image roles with the same rules used by the adapter.
+ pub(crate) fn gemini_check(query: &RouteQuery<'_>) -> RouteSupport {
+-    let count = |role: InputRole| query.inputs.iter().filter(|r| **r == role).count();
+-    let only_fill_inputs = query.inputs.iter().all(|r| {
+-        matches!(
+-            r,
+-            InputRole::Source | InputRole::Mask | InputRole::Prompt | InputRole::Reference
++    if craft_ai_gemini::GeminiProvider::model_allowed(query.model.as_str())
++        && craft_ai_gemini::accepts_request(
++            query.capability.as_str(),
++            query.inputs,
++            query.outputs,
++            query.stream,
+         )
+-    });
+-    let fill = only_fill_inputs
+-        && count(InputRole::Source) == 1
+-        && count(InputRole::Mask) == 1
+-        && count(InputRole::Prompt) <= 1
+-        && query.outputs == 1
+-        && !query.stream;
+-    if fill
+-        && query.capability.as_str() == "image.inpaint"
+-        && craft_ai_gemini::GeminiProvider::model_allowed(query.model.as_str())
+     {
+         RouteSupport::Supported
+     } else {

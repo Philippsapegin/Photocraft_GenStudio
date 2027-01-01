@@ -7,7 +7,9 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def prepare_clear_dispatch(text):
     # 0.24's runtime classifies Repeat events and admits only Press for edits.
-    if 'fn run_fired(' in text and 'if f.phase != FirePhase::Press {' in text:
+    if 'fn run_fired(' in text and any(gate in text for gate in (
+        'if f.phase != FirePhase::Press {', 'if f.phase == FirePhase::Press || brush_repeat {',
+    )):
         return text
     if 'let mut cleared_this_frame = false;' in text:
         return text
@@ -90,8 +92,13 @@ def prepare(source,replace):
     panels=ui/"panels.rs"
     modern = 'fn layer_body(app: &mut PhotocraftApp' in panels.read_text(encoding='utf-8')
     if modern:
-        replace(panels, 'fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {',
-                'fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {\n    if crate::genstudio_ai_ui::properties(app, ui, layer) { return; }')
+        legacy = 'fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {'
+        current = legacy.replace('layer: &Layer)', 'layer: &Layer, components: bool)')
+        several = current.replace('components: bool)', 'components: bool, several: Option<[f64; 4]>)')
+        text = panels.read_text(encoding='utf-8')
+        anchor = next((item for item in (several, current) if item in text), legacy)
+        guard = 'several.is_none() && ' if anchor == several else ''
+        replace(panels, anchor, anchor + '\n    if ' + guard + 'crate::genstudio_ai_ui::properties(app, ui, layer) { return; }')
     elif 'fn properties_body_inner(' not in panels.read_text(encoding='utf-8'):
         replace(panels,'    if !mask_target && !vector_target && !matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)) {',
             '    if !mask_target && !vector_target && !photocraft_engine::genstudio_ai::is_layer(layer) && !matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)) {')

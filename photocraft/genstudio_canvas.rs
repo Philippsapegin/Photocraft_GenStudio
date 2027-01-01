@@ -24,10 +24,14 @@ pub struct Workspace {
     pub seed: Option<u64>,
     pub monospace: bool,
     pub loras: crate::genstudio_lora_ui::State,
+    #[serde(skip)]
+    pub cloud_consent: bool,
+    pub cloud_aspect: String,
+    pub cloud_resolution: String,
 }
 impl Default for Workspace {
     fn default() -> Self {
-        Self { prompt: String::new(), negative_prompt: String::new(), negative_open: false, batch: 1, resolution: 1024, aspect_ratio: "1:1".into(), custom_size: None, seed: None, monospace: false, loras: Default::default() }
+        Self { prompt: String::new(), negative_prompt: String::new(), negative_open: false, batch: 1, resolution: 1024, aspect_ratio: "1:1".into(), custom_size: None, seed: None, monospace: false, loras: Default::default(), cloud_consent:false, cloud_aspect:"1:1".into(),cloud_resolution:"1K".into() }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -198,10 +202,14 @@ fn insert(text: &mut String, at: usize, number: usize) -> usize {
     insert_for(text, at, number, MODELS[0])
 }
 fn sync_model(app: &mut PhotocraftApp) -> ModelSpec {
-    let model = if app.session.prefs().gen_studio.workflow_mode() {
+    let settings = &app.session.prefs().gen_studio;
+    let model = if let Some(provider) = settings.studio_cloud {
+        ModelSpec{id:provider.label(),label:provider.label(),reference_limit:10,zero_based:false}
+    } else if settings.workflow_mode() {
         ModelSpec{id:"workflow",label:"ComfyUI workflow",reference_limit:10,zero_based:false}
     } else {model_spec(&app.session.prefs().gen_studio.model).unwrap_or(MODELS[0])};
     if app.studio.model != model.id {
+        app.ui.gen_studio.workspace.cloud_consent = false;
         let prompt = &mut app.ui.gen_studio.workspace.prompt;
         *prompt = rewrite(prompt, false, |ordinal, _| Ok(model.chip(ordinal))).unwrap_or_else(|_| prompt.clone());
         app.studio.model = model.id.into();
@@ -449,17 +457,21 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, p: &Value) -> Option<Result<Value
             }
             let state = &app.ui.gen_studio.workspace;
             let workflow=app.session.prefs().gen_studio.workflow_mode();
-            let model = if workflow {ModelSpec{id:"workflow",label:"ComfyUI workflow",reference_limit:10,zero_based:false}}
+            let cloud = app.session.prefs().gen_studio.studio_cloud;
+            let model = if let Some(provider) = cloud {ModelSpec{id:provider.label(),label:provider.label(),reference_limit:10,zero_based:false}}
+                else if workflow {ModelSpec{id:"workflow",label:"ComfyUI workflow",reference_limit:10,zero_based:false}}
                 else {model_spec(&app.session.prefs().gen_studio.model).ok_or("Choose a supported model")?};
             let references: Vec<_> = app.studio.main.iter().chain(app.studio.extras.iter().take(model.reference_limit.saturating_sub(1)).filter_map(Option::as_ref)).collect();
             let prompt = if workflow {state.prompt.clone()}else{compiled_for(&state.prompt, references.len(), model)?};
-            let (width, height) = output_size(state, app.studio.main.as_ref().map(|r| r.image.dimensions()), workflow, model.id)?;
+            let (width, height) = if cloud.is_some() {(1024,1024)} else {output_size(state, app.studio.main.as_ref().map(|r| r.image.dimensions()), workflow, model.id)?};
             let references: Vec<_> = references.into_iter().map(|r| r.png.clone()).collect();
             let result = app.run(
                 "genstudio.studio.generate",
-                json!({"prompt":prompt,"sourcePrompt":state.prompt,"negativePrompt":if state.negative_open {state.negative_prompt.as_str()}else{""},"references":references,"width":width,"height":height,"batch":state.batch,"seed":state.seed,
-                    "loras":crate::genstudio_lora_ui::selected(&state.loras,&app.session.prefs().gen_studio.models_dir)}),
+                json!({"prompt":prompt,"sourcePrompt":state.prompt,"negativePrompt":if cloud.is_none() && state.negative_open {state.negative_prompt.as_str()}else{""},"references":references,"width":width,"height":height,"batch":state.batch,"seed":if cloud.is_none(){state.seed}else{None},
+                    "loras":if cloud.is_none(){crate::genstudio_lora_ui::selected(&state.loras,&app.session.prefs().gen_studio.models_dir)}else{Vec::new()},
+                    "cloudConsent":state.cloud_consent,"cloudAspect":state.cloud_aspect,"cloudResolution":state.cloud_resolution}),
             )?;
+            app.ui.gen_studio.workspace.cloud_consent=false;
             if let Some(id)=result["job"].as_u64() {app.studio.generation=Some(JobId(id));}
             else {remember_seed(app,&result);}
             Ok(result)
@@ -499,16 +511,35 @@ fn apply_layer(app: &mut PhotocraftApp, target: Slot, restore: bool, result: &Va
         let values:Vec<photocraft_engine::genstudio_lora::Selection>=serde_json::from_value(result["generation"].get("loras").cloned().unwrap_or_else(||json!([]))).map_err(err)?;
         let models=app.session.prefs().gen_studio.models_dir.clone();
         crate::genstudio_lora_ui::restore(&mut app.ui.gen_studio.workspace.loras,&models,&values)?;
-        if let Some(model)=result["generation"]["model"].as_str().filter(|id|model_spec(id).is_some()) {
-            app.session.edit_prefs(|p|p.gen_studio.model=model.into());
-        }
-        if let Some(path)=result["generation"]["workflow"]["path"].as_str().filter(|v|v.len()<=4096 && !v.contains('\0')) {
-            app.session.edit_prefs(|p|{p.gen_studio.studio_engine=Some(photocraft_engine::genstudio::Engine::ComfyGate);p.gen_studio.studio_mode="workflow".into();p.gen_studio.studio_workflow=path.into();p.gen_studio.studio_workflow_source=if path.is_empty(){"active"}else{"file"}.into();});
+        let cloud = serde_json::from_value::<Option<photocraft_engine::genstudio::CloudProvider>>(result["generation"]["cloud"].clone()).map_err(err)?;
+        if let Some(provider)=cloud {
+            let model=result["generation"]["model"].as_str().unwrap_or(provider.default_model());
+            app.session.edit_prefs(|p| {
+                p.gen_studio.studio_cloud=Some(provider);
+                match provider {
+                    photocraft_engine::genstudio::CloudProvider::GptImage => p.gen_studio.gpt_image_model=model.into(),
+                    photocraft_engine::genstudio::CloudProvider::Google => p.gen_studio.google_image_model=model.into(),
+                }
+            });
+            let state=&mut app.ui.gen_studio.workspace;
+            state.cloud_aspect=result["generation"]["cloud_aspect"].as_str().unwrap_or("1:1").into();
+            state.cloud_resolution=result["generation"]["cloud_resolution"].as_str().unwrap_or("1K").into();
+            state.cloud_consent=false;
+        } else if let Some(path)=result["generation"]["workflow"]["path"].as_str().filter(|v|v.len()<=4096 && !v.contains('\0')) {
+            app.session.edit_prefs(|p|{p.gen_studio.studio_cloud=None;p.gen_studio.studio_engine=Some(photocraft_engine::genstudio::Engine::ComfyGate);p.gen_studio.studio_mode="workflow".into();p.gen_studio.studio_workflow=path.into();p.gen_studio.studio_workflow_source=if path.is_empty(){"active"}else{"file"}.into();});
         } else if result["generation"].is_object() {
             let engine=result["generation"].get("engine").cloned().filter(|v|!v.is_null())
                 .map(serde_json::from_value::<photocraft_engine::genstudio::Engine>).transpose().map_err(err)?
                 .unwrap_or(photocraft_engine::genstudio::Engine::Direct);
-            app.session.edit_prefs(|p|{p.gen_studio.studio_engine=Some(engine);p.gen_studio.studio_mode="preset".into();});
+            app.session.edit_prefs(|p|{
+                let settings=&mut p.gen_studio;
+                settings.studio_cloud=None;settings.studio_engine=Some(engine);settings.studio_mode="preset".into();
+                if let Some(model)=result["generation"]["model"].as_str().filter(|id|model_spec(id).is_some()) {
+                    settings.model=model.into();
+                    settings.selected_preset=result["generation"]["user_preset"].as_str()
+                        .filter(|id|settings.user_presets.get(*id).is_some_and(|preset|preset.family==model)).unwrap_or_default().into();
+                }
+            });
         }
         for slot in app.studio.extras.iter_mut(){*slot=None;}
         app.studio.loading.retain(|slot,_|*slot==target);
@@ -517,7 +548,7 @@ fn apply_layer(app: &mut PhotocraftApp, target: Slot, restore: bool, result: &Va
         app.ui.gen_studio.workspace.prompt=result["prompt"].as_str().unwrap_or_default().into();
         app.ui.gen_studio.workspace.negative_prompt=result["generation"]["negative_prompt"].as_str().unwrap_or_default().into();
         app.ui.gen_studio.workspace.negative_open=!app.ui.gen_studio.workspace.negative_prompt.is_empty();
-        if let (Some(w),Some(h))=(result["generation"]["width"].as_u64(),result["generation"]["height"].as_u64()) {
+        if cloud.is_none() && let (Some(w),Some(h))=(result["generation"]["width"].as_u64(),result["generation"]["height"].as_u64()) {
             app.ui.gen_studio.workspace.custom_size=Some([w as u32,h as u32]);
             app.ui.gen_studio.workspace.aspect_ratio="custom".into();
         }
@@ -749,7 +780,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Vec<(&'static str, Va
     cache.rects.clear();
     cache.file_hover = None;
     let mut actions = Vec::new();
+    let cloud = app.session.prefs().gen_studio.studio_cloud;
     let state = &mut app.ui.gen_studio.workspace;
+    let show_negative = cloud.is_none() && state.negative_open;
     let tokens = crate::theme::Tokens::get(ui.ctx());
     let width = ui.available_width();
     let main_width = (width * 0.42).max(170.0).min((width - 360.0).max(170.0));
@@ -763,7 +796,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Vec<(&'static str, Va
     let mut controls = json!({});
     let (row, _) = ui.allocate_exact_size(vec2(width, row_height), Sense::hover());
     let main_rect = Rect::from_min_size(row.min, vec2(main_width, row_height));
-    let prompt_rect = Rect::from_min_size(pos2(main_rect.right() + gap, row.top()), vec2(prompt_width, if state.negative_open {(prompt_height-gap)*0.5}else{prompt_height}));
+    let prompt_rect = Rect::from_min_size(pos2(main_rect.right() + gap, row.top()), vec2(prompt_width, if show_negative {(prompt_height-gap)*0.5}else{prompt_height}));
     let buttons = Rect::from_min_size(pos2(prompt_rect.left(), row.bottom() - control_height), vec2(prompt_width, control_height));
     ui.scope_builder(egui::UiBuilder::new().max_rect(main_rect), |ui| {
         slot_widget(ui, &mut cache, Slot::Main, main_rect.size(), selection_available, &mut actions);
@@ -845,7 +878,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Vec<(&'static str, Va
         }
     });
     ui.painter().rect_stroke(prompt_rect, tokens.radius, egui::Stroke::new(1.0, tokens.field_border), egui::StrokeKind::Inside);
-    if state.negative_open {
+    if show_negative {
         let rect=Rect::from_min_size(pos2(prompt_rect.left(),prompt_rect.bottom()+gap),prompt_rect.size());
         controls["negativePrompt"]=rect_json(rect);
         ui.painter().rect_filled(rect,tokens.radius,tokens.field);
@@ -886,6 +919,20 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Vec<(&'static str, Va
         });
         ui.painter().rect_stroke(group, tokens.radius_sm, egui::Stroke::new(1.0, tokens.field_border), egui::StrokeKind::Inside);
         controls["batch"] = rect_json(group);
+        if let Some(provider)=cloud {
+            use photocraft_engine::genstudio::CloudProvider;
+            let ratios: &[&str] = if provider==CloudProvider::GptImage {&["1:1","3:2","2:3"]}
+                else {&["1:1","3:2","2:3","3:4","4:3","4:5","5:4","9:16","16:9","21:9"]};
+            if !ratios.contains(&state.cloud_aspect.as_str()) {state.cloud_aspect="1:1".into();}
+            egui::ComboBox::from_id_salt("genstudio-cloud-aspect").selected_text(&state.cloud_aspect).show_ui(ui,|ui| {
+                for ratio in ratios {ui.selectable_value(&mut state.cloud_aspect,(*ratio).to_owned(),*ratio);}
+            });
+            if provider==CloudProvider::Google {
+                egui::ComboBox::from_id_salt("genstudio-cloud-size").selected_text(&state.cloud_resolution).show_ui(ui,|ui| {
+                    for size in ["1K","2K","4K"] {ui.selectable_value(&mut state.cloud_resolution,size.to_owned(),size);}
+                });
+            }
+        } else {
         if text_only && state.aspect_ratio != "custom" {
             let resolution = ui
                 .add_sized(vec2(32.0, control_height), egui::Button::new(if state.resolution == 2048 { "2k" } else { "1k" }))
@@ -911,20 +958,24 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Vec<(&'static str, Va
         let neg=ui.add_sized(vec2(38.0,control_height),egui::Button::new("Neg").selected(state.negative_open)).on_hover_text("Show or hide negative prompt");
         controls["negativeToggle"]=rect_json(neg.rect);
         if neg.clicked(){state.negative_open=!state.negative_open;}
+        }
         let text_mode =
             ui.add_sized(vec2(42.0, control_height), egui::Button::new(if state.monospace { "{Aa}" } else { "Aa" })).on_hover_text("Switch prompt font");
         controls["textMode"] = rect_json(text_mode.rect);
         if text_mode.clicked() {
             state.monospace = !state.monospace;
         }
+        if cloud.is_none() {
         let loras=ui.add_enabled(crate::genstudio_lora_ui::available(&app.session.prefs().gen_studio.models_dir),egui::Button::new("LoRAs").min_size(vec2(54.0,control_height)));
         controls["loras"]=rect_json(loras.rect);
         if loras.clicked(){actions.push(("genstudio.loras.open",json!({})));}
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let running = app.session.jobs().iter().any(|j| j.command == "genstudio.studio.generate" && j.state == "running");
             let custom=app.session.prefs().gen_studio.workflow_mode();
-            let size_error=output_size(state,cache.main.as_ref().map(|r|r.image.dimensions()),custom,model.id).err();
-            let blocked = generation_blocker(custom, model, &state.prompt, ids(&cache).len(), !cache.loading.is_empty(), running).or(size_error.as_deref());
+            let size_error=if cloud.is_none(){output_size(state,cache.main.as_ref().map(|r|r.image.dimensions()),custom,model.id).err()}else{None};
+            let blocked = generation_blocker(custom, model, &state.prompt, ids(&cache).len(), !cache.loading.is_empty(), running).or(size_error.as_deref())
+                .or((cloud.is_some() && !state.cloud_consent).then_some("Confirm sending the prompt and reference images to the cloud"));
             let ready = blocked.is_none();
             controls["generateEnabled"] = json!(ready);
             controls["generateDisabledReason"] = json!(blocked);
@@ -943,6 +994,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Vec<(&'static str, Va
             }
         });
     });
+    if let Some(provider)=cloud {
+        ui.checkbox(&mut state.cloud_consent, format!("Send prompt and {} reference image(s) to {} for this generation",ids(&cache).len(),provider.label()));
+    }
     ui.add_space(12.0);
     ui.small("Reference images");
     ui.add_space(4.0);

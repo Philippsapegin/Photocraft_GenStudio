@@ -67,10 +67,17 @@ def prepare(source):
     existing = existing.replace('"genStudio.engine" => &["comfy", "direct"]', '"genStudio.engine" => &["comfy", "direct", "comfyPython"]')
     existing = existing.replace('"genStudio.comfyStartup" | "genStudio.directStartup" =>', '"genStudio.comfyStartup" | "genStudio.directStartup" | "genStudio.comfyPythonStartup" =>')
     plugin_label = "Plugins" if '("plugIns", "Plugins")' in existing else "Plug-ins"
-    existing = existing.replace('pub const SECTIONS: [(&str, &str); 18]', 'pub const SECTIONS: [(&str, &str); 19]')
-    if '    ("genStudio", "Gen Studio"),' not in existing:
+    if '    ("genStudio", "' not in existing:
         plugin_section = f'    ("plugIns", "{plugin_label}"),'
         existing = existing.replace(plugin_section, plugin_section + '\n    ("genStudio", "Gen Studio"),')
+    # 0.25 added a native section. Derive the array length from the prepared
+    # entries so a repeated preparation never increments the size twice.
+    sections = re.search(r'pub const SECTIONS: \[\(&str, &str\); (\d+)\] = \[(.*?)\n\];', existing, re.S)
+    if sections:
+        rows = re.findall(r'^\s*\("([^"]+)",\s*"', sections[2], re.M)
+        if rows.count("genStudio") != 1:
+            raise RuntimeError("Expected exactly one GenGate Preferences section.")
+        existing = existing[:sections.start(1)] + str(len(rows)) + existing[sections.end(1):]
     prefs.write_text(existing, encoding="utf-8")
     menu_source = ui / "menus.rs"
     menu_text = menu_source.read_text(encoding="utf-8").replace('        "genstudio.open" | "genstudio.models.browse" => true,\n', '')
@@ -163,16 +170,20 @@ def prepare_remove(engine, ui):
     if not (ui / 'tools/retouch_ui/bar/heal.rs').is_file():
         replace(ui / "retouch_ui.rs", '            crate::widgets::checkbox(ui, &mut o.remove_new_layer, tl!("Create a new layer"));',
                 '            crate::widgets::checkbox(ui, &mut o.remove_use_qwen, "Use Qwen");\n            crate::widgets::checkbox(ui, &mut o.remove_new_layer, tl!("Create a new layer"));')
-    if 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract),' in (ui / 'tool_reset.rs').read_text(encoding='utf-8'):
+    reset = ui / 'tool_reset.rs'
+    reset_options = reset.read_text(encoding='utf-8')
+    current = re.search(r'Tool::Remove => reset!\(remove_new_layer, remove_after_each_stroke, [\w, ]*remove_generative\),', reset_options)
+    if current:
+        replace(reset, current[0], current[0].replace('remove_generative)', 'remove_generative, remove_use_qwen)'))
+    elif 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract),' in reset_options:
         replace(ui / 'tool_reset.rs', 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract),',
                 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract, remove_use_qwen),')
-    elif 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke),' in (ui / 'tool_reset.rs').read_text(encoding='utf-8'):
+    elif 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke),' in reset_options:
         replace(ui / 'tool_reset.rs', 'Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke),',
                 'Tool::Remove => reset!(sample_all_layers, remove_new_layer, remove_after_each_stroke, remove_use_qwen),')
     else:
         replace(ui / "tool_reset.rs", '        Tool::SpotHealing => reset!(spot_type, sample_all_layers),',
                 '        Tool::Remove => reset!(sample_all_layers, remove_new_layer, remove_after_each_stroke, remove_use_qwen),\n        Tool::SpotHealing => reset!(spot_type, sample_all_layers),')
-    reset = ui / "tool_reset.rs"
     contents = reset.read_text(encoding="utf-8").replace("        | Tool::Remove\n", "")
     reset.write_text(contents, encoding="utf-8")
     stamp.write_text("Qwen backend for the existing Remove Tool\n", encoding="utf-8")

@@ -88,7 +88,7 @@ def main():
     # Stock 0.24 may have saved TOML after the user updated PhotoCraft first.
     # The current editor settings win, and Setup restores only GenGate.
     toml = profile / "config.toml"
-    if str(selected["hostVersion"]).startswith("0.24."):
+    if str(selected["hostVersion"]).startswith(("0.24.", "0.25.")):
         toml.write_text('# Keep this comment\n[interface]\nlanguage = "de"\n', encoding="utf-8")
     print("Update, editor refresh, restore and reinstall", flush=True)
     run("update", install)

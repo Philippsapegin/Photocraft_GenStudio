@@ -15,7 +15,7 @@ import uuid
 from genfill.image_ops import decode_png, png_bytes
 from genfill.comfy import Cancelled
 from .core_pipeline import DirectPipeline
-from .models import MODEL, FLUX, FIBO, MODELS, specification
+from .models import MODEL, FLUX, FIBO, IDEOGRAM, MODELS, specification
 from .processes import gpu_lease, release_gpu
 
 
@@ -32,6 +32,9 @@ class Worker:
         elif model_id == FLUX:
             from .flux_pipeline import FluxPipeline
             self.pipeline = FluxPipeline(model, text_encoder, vae, components=components, core=core)
+        elif model_id == IDEOGRAM:
+            from .ideogram_pipeline import IdeogramPipeline
+            self.pipeline = IdeogramPipeline(model, text_encoder, vae, components=components, core=core)
         else:
             self.pipeline = DirectPipeline(model, text_encoder, vae, components=components, core=core)
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="genstudio-direct")

@@ -51,6 +51,8 @@ def anchors(path, text, old, new):
         if '|| place || app.jobs.saves.iter().any(|s| s.job == j.id)' in text:
             suffix = ' || place' + suffix
         if old == '    if j.elapsed_ms < DIALOG_DELAY_MS {':
+            if '|| j.elapsed_ms < DIALOG_DELAY_MS\n' in text:
+                return tuple(value.strip().removeprefix("if ").removesuffix(" {") for value in (old, new))
             prefix = 'j.command == "file.automate.batch" || ' if 'if j.command == "file.automate.batch" || j.elapsed_ms' in text else ''
             return tuple(value.replace('if j.elapsed_ms', 'if ' + prefix + 'j.elapsed_ms').replace(' {', suffix + ' {') for value in (old, new))
     if path.name == 'lib.rs' and 'remove_pending_target:' in text:
@@ -190,6 +192,9 @@ def prepare_windows_input(source):
         return
     text = path.read_text(encoding='utf-8')
     marker = '// GenGate: unused WGL windows must not block Windows input-language broadcasts.'
+    # PhotoCraft 0.25 handles the WGL hotkey freeze upstream (#9219, #15304).
+    if 'fn windows_auto_backends(' in text and 'if vendors.contains(&INTEL) { Some(wgpu::Backends::DX12) } else { Some(wgpu::Backends::DX12 | wgpu::Backends::VULKAN) }' in text:
+        return
     if marker in text:
         return
     old = '''    let auto = plan.env.is_none() && plan.backend == GpuBackend::Auto && os == Os::Windows;

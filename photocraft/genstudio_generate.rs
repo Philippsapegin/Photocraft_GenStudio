@@ -190,6 +190,14 @@ pub struct Generation {
     pub seed: Option<u64>,
     #[serde(default)]
     pub engine: Option<crate::genstudio::Engine>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub cloud: Option<crate::genstudio::CloudProvider>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub cloud_aspect: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub cloud_resolution: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub user_preset: Option<String>,
 }
 pub fn layer_generation(layer: &photocraft_doc::Layer) -> Result<Option<Generation>> {
     let Some((_, bytes)) = layer.psd_blocks.iter().find(|(key, _)| *key == PROMPT_BLOCK) else { return Ok(None) };
@@ -207,7 +215,7 @@ pub fn layer_generation(layer: &photocraft_doc::Layer) -> Result<Option<Generati
     let value: Generation = serde_json::from_slice(bytes).map_err(error)?;
     crate::genstudio_lora::validate(&value.loras).map_err(error)?;
     if let Some(recipe)=&value.workflow {recipe.validate()?;}
-    let limit=if value.workflow.is_some(){8192}else{2048};
+    let limit=if value.workflow.is_some() || value.cloud.is_some(){8192}else{2048};
     if value.version != 1
         || value.prompt.len() > 12000
         || value.compiled_prompt.len() > 12000
@@ -227,22 +235,26 @@ struct Prepared {
     layers: Vec<photocraft_doc::Layer>,
     template: photocraft_doc::Document,
 }
-fn prepare_results(images: Vec<crate::genstudio_edit::StudioImage>, template: photocraft_doc::Document, metadata: &Generation) -> Result<Prepared> {
+fn prepare_results(images: Vec<crate::genstudio_edit::StudioImage>, mut template: photocraft_doc::Document, metadata: &Generation) -> Result<Prepared> {
     use photocraft_color::PixelFormat;
     use photocraft_doc::{Layer, LayerContent};
     use std::sync::Arc;
     let mut layers = Vec::new();
     for result in images {
-        let metadata = Generation { seed: result.seed.or(metadata.seed), ..metadata.clone() };
-        let block = Arc::new(serde_json::to_vec(&metadata).map_err(error)?);
+        let mut metadata = Generation { seed: result.seed.or(metadata.seed), ..metadata.clone() };
+        let limit = if metadata.cloud.is_some() {4096} else {2048};
         let image = photocraft_codecs::decode_with(
             &result.bytes,
-            &DecodeOptions { limits: Limits { max_width: 2048, max_height: 2048, max_pixels: 2048 * 2048, max_alloc: 64 << 20 }, ..Default::default() },
+            &DecodeOptions { limits: Limits { max_width: limit, max_height: limit, max_pixels: u64::from(limit)*u64::from(limit), max_alloc: 128 << 20 }, ..Default::default() },
         )
         .map_err(error)?;
-        if image.dimensions() != (metadata.width, metadata.height) {
+        if metadata.cloud.is_some() {
+            (metadata.width,metadata.height)=image.dimensions();
+            if layers.is_empty() {template.size=photocraft_geom::Size::new(metadata.width,metadata.height);}
+        } else if image.dimensions() != (metadata.width, metadata.height) {
             return Err(error("The engine returned the wrong image dimensions"));
         }
+        let block = Arc::new(serde_json::to_vec(&metadata).map_err(error)?);
         let rect = photocraft_geom::Rect::new(0, 0, metadata.width as i32, metadata.height as i32);
         let surface = crate::genstudio_ai::native(&template, &image, rect)?;
         let fmt = template.pixel_format();
@@ -258,14 +270,20 @@ fn prepare_results(images: Vec<crate::genstudio_edit::StudioImage>, template: ph
 }
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let settings = s.prefs().gen_studio.clone();
-    validate(p,settings.workflow_mode(),&settings.model)?;
+    let cloud = settings.studio_cloud;
+    validate(p,settings.workflow_mode() || cloud.is_some(),&settings.model)?;
+    if cloud.is_some() && p["prompt"].as_str().is_none_or(|prompt|prompt.trim().is_empty()) {return Err(error("Enter a prompt"));}
+    if cloud.is_some() && p["cloudConsent"] != true {return Err(error("Confirm the cloud route before sending images"));}
     settings.validate().map_err(error)?;
     let loras: Vec<crate::genstudio_lora::Selection> = serde_json::from_value(p.get("loras").cloned().unwrap_or_else(|| json!([]))).map_err(error)?;
     crate::genstudio_lora::validate(&loras).map_err(error)?;
     let negative_prompt=p.get("negativePrompt").map_or(Ok(""),|v|v.as_str().filter(|s|s.len()<=12000 && !s.contains('\0')).ok_or_else(||error("Invalid negative prompt")))?.to_owned();
+    if cloud.is_some() && (!negative_prompt.is_empty() || !loras.is_empty() || !p["seed"].is_null()) {
+        return Err(error("This cloud route does not accept a negative prompt, LoRA or seed"));
+    }
     let spec = crate::genstudio::model_spec(&settings.model).ok_or_else(|| error("Choose a supported preset"))?;
     let reference_count = p["references"].as_array().map_or(0, Vec::len);
-    if !settings.workflow_mode() && (reference_count > spec.reference_limit || (settings.model == "fibo-2-edit-turbo" && reference_count == 0)) {
+    if cloud.is_none() && !settings.workflow_mode() && (reference_count > spec.reference_limit || (settings.model == "fibo-2-edit-turbo" && reference_count == 0)) {
         return Err(error("FIBO Edit Turbo needs 1 to 4 references; use a compatible reference count for the selected preset"));
     }
     let source_prompt = p
@@ -280,13 +298,17 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         prompt: source_prompt,
         compiled_prompt: p["prompt"].as_str().unwrap_or_default().to_owned(),
         negative_prompt,
-        model: settings.model.clone(),
+        model: cloud.map_or_else(||settings.model.clone(),|provider|settings.cloud_model(provider).into()),
         width: p["width"].as_u64().unwrap_or(1024) as u32,
         height: p["height"].as_u64().unwrap_or(1024) as u32,
         loras,
         workflow:None,
         seed:None,
         engine:Some(settings.engine_for("studio")),
+        cloud,
+        cloud_aspect: cloud.and_then(|_|p["cloudAspect"].as_str().map(str::to_owned)),
+        cloud_resolution: cloud.and_then(|_|p["cloudResolution"].as_str().map(str::to_owned)),
+        user_preset: (cloud.is_none() && !settings.workflow_mode() && !settings.selected_preset.is_empty()).then(||settings.selected_preset.clone()),
     };
     let target = s.active().map(|st| st.doc.id);
     let template = s.active().map(|st| (*st.doc).clone()).unwrap_or_else(|| {
@@ -304,6 +326,11 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         "GenGate",
         false,
         move |ctx| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(provider)=cloud {
+                let images=crate::genstudio_cloud::generate(provider,&metadata.model,&payload,ctx)?;
+                return prepare_results(images,template,&metadata);
+            }
             if settings.workflow_mode() {
                 let payload=crate::genstudio_workflow::request(&settings,&payload,ctx)?;
                 let output=crate::genstudio_workflow::run(&settings,&payload,ctx)?;
@@ -543,7 +570,7 @@ mod tests {
             loras: vec![crate::genstudio_lora::Selection { path: "style/example.safetensors".into(), strength: 0.65 }],
             workflow:None,
             seed:None,
-        engine:Some(crate::genstudio::Engine::Direct),
+        engine:Some(crate::genstudio::Engine::Direct), cloud:None, cloud_aspect:None, cloud_resolution:None, user_preset:None,
         };
         let image = Image::from_u8(8, 8, ChannelLayout::Rgba, [20, 80, 120, 255].repeat(64)).unwrap();
         let template =
@@ -594,7 +621,7 @@ mod tests {
             loras: Vec::new(),
             workflow:None,
             seed:None,
-        engine:Some(crate::genstudio::Engine::Direct),
+        engine:Some(crate::genstudio::Engine::Direct), cloud:None, cloud_aspect:None, cloud_resolution:None, user_preset:None,
         };
         let image = Image::from_u8(8, 8, ChannelLayout::Rgba, [20, 80, 120, 255].repeat(64)).unwrap();
         let prepared = prepare_results(vec![crate::genstudio_edit::StudioImage { bytes: png(&image).unwrap(), seed: Some(42) }], template, &meta).unwrap();
@@ -611,7 +638,7 @@ mod tests {
     fn workflow_layers_keep_upscaled_size_mask_name_prompt_and_recipe_after_save(){
         let template=photocraft_doc::Document::new("Workflow",photocraft_geom::Size::new(8,8),photocraft_color::ColorMode::Rgb,photocraft_color::SampleType::U8);
         let recipe=crate::genstudio_workflow::Recipe{path:"custom.json".into(),sha256:"f".repeat(64)};
-        let meta=Generation{version:1,prompt:"source".into(),compiled_prompt:"source".into(), negative_prompt: String::new(),model:"qwen-image-2.1-turbo".into(),width:1024,height:1024,loras:vec![],workflow:None,seed:None,engine:None};
+        let meta=Generation{version:1,prompt:"source".into(),compiled_prompt:"source".into(), negative_prompt: String::new(),model:"qwen-image-2.1-turbo".into(),width:1024,height:1024,loras:vec![],workflow:None,seed:None,engine:None,cloud:None,cloud_aspect:None,cloud_resolution:None,user_preset:None};
         let image=Image::from_u8(4096,2,ChannelLayout::Rgba,[10,20,30,255].repeat(8192)).unwrap();
         let mask=Image::from_u8(4096,2,ChannelLayout::Gray,vec![128;8192]).unwrap();
         let record=crate::genstudio_workflow::ImageRecord{width:4096,height:2,prompt:"Workflow prompt".into(),negative_prompt:"bad text".into(),name:"Workflow result".into(),seed:17,loras:vec![],has_mask:true};

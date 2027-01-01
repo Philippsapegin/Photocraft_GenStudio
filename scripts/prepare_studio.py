@@ -198,7 +198,11 @@ def prepare(source,replace):
     # A panel drag reaches the document area before floating windows draw.
     # Consume a GenGate drop first so it cannot copy/reorder the document layer.
     transfer=ui/"layer_transfer.rs"
-    if transfer.exists() and 'genstudio_canvas::layer_drop' not in transfer.read_text(encoding='utf-8'):
+    if transfer.exists() and 'fn panel_transfer(' in transfer.read_text(encoding='utf-8'):
+        anchor = '    if let Some((dest_doc, drop_target)) = t.prepared_target {'
+        if 'finish_gengate_drop(app, ctx, &t)' not in transfer.read_text(encoding='utf-8'):
+            replace(transfer, anchor, '    if finish_gengate_drop(app, ctx, &t) { return; }\n' + anchor)
+    elif transfer.exists() and 'genstudio_canvas::layer_drop' not in transfer.read_text(encoding='utf-8'):
         replace(transfer,'    if let Some((dest, at)) = target {',
             '    if let Some(layer) = t.layers.first()\n        && crate::genstudio_canvas::layer_drop(app,ctx,t.source.0,*layer) {\n        clear(ctx);\n        ctx.data_mut(|d|d.remove::<u64>(egui::Id::new("layer-drag")));\n        return;\n    }\n    if let Some((dest, at)) = target {')
     for action in ('open','configure','settings','metadata.save','append'):

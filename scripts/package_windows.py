@@ -119,6 +119,7 @@ def build(args):
     shutil.copyfile(ROOT / "photocraft/editor-bases.json", destination / "editor-bases.json")
     for name in ('fibo2-models.json', 'fibo-requirements.txt'):
         shutil.copyfile(ROOT / 'photocraft' / name, destination / name)
+    shutil.copyfile(ROOT / "photocraft/ideogram-requirements.txt", destination / "ideogram-requirements.txt")
     for name in ("segmentation-models.json", "segmentation-requirements.txt"):
         shutil.copyfile(ROOT / "photocraft" / name, destination / name)
     from genstudio.segmentation_models import ensure_modules
@@ -127,6 +128,15 @@ def build(args):
     for name in ("Setup.cmd", "Setup.ps1", "SetupWindow.ps1", "SetupUi.cs", "Setup-Account.ps1", "Launch.ps1", "PhotoCraft.cmd", "Uninstall.cmd", "Uninstall.ps1"):
         shutil.copyfile(ROOT / "packaging" / name, target / name)
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    supported = ", ".join(sorted({entry["hostVersion"] for entry in catalog["patches"]}))
+    readme = re.sub(r"^Download \*\*\[GenGate .*?$", f"**This package contains GenGate {installer.VERSION}.**",
+                    readme, count=1, flags=re.MULTILINE)
+    readme = re.sub(r"^\*\*Compatibility \(.*?$",
+                    f"**Compatibility** · Official PhotoCraft {supported} for Windows x64.",
+                    readme, count=1, flags=re.MULTILINE)
+    if not (ROOT / f"docs/RELEASE_NOTES_{installer.VERSION}.md").is_file():
+        readme = re.sub(r"^\[Release notes\]\(docs/RELEASE_NOTES_[^)]+\)\.\n\n",
+                        "", readme, count=1, flags=re.MULTILINE)
     copy_tree(ROOT / 'docs/images', target / 'docs/images')
     # The package contains the user guide, while developer/source links should
     # open the matching public tag instead of pointing at absent local files.
@@ -170,6 +180,12 @@ def build(args):
     subprocess.run([str(python_dir / 'python.exe'), '-m', 'pip', 'install', '--disable-pip-version-check',
         '--only-binary=:all:', '--no-deps', '--target', str(runtime / '.runtime/fibo-core/deps'),
         '-r', str(runtime / 'photocraft/fibo-requirements.txt')], check=True)
+    from genstudio.ideogram_pipeline import REVISION as IDEOGRAM_REV
+    ideogram_core = prepare_core(revision=IDEOGRAM_REV, directory='ideogram-core')
+    copy_tree(ideogram_core, runtime / '.runtime/ideogram-core', exclude=('deps',))
+    subprocess.run([str(python_dir / 'python.exe'), '-m', 'pip', 'install', '--disable-pip-version-check',
+        '--only-binary=:all:', '--no-deps', '--target', str(runtime / '.runtime/ideogram-core/deps'),
+        '-r', str(runtime / 'photocraft/ideogram-requirements.txt')], check=True)
     # LanPaint is source code, including its license. Install it only when
     # ComfyUI is configured and the extension does not already exist.
     copy_tree(lanpaint_source(args.lanpaint), runtime / "third_party/LanPaint",
@@ -177,6 +193,11 @@ def build(args):
     licenses = target / "licenses"
     licenses.mkdir()
     copy_tree(ROOT / "photocraft/licenses/craft-ui-combo", licenses / "craft-ui-combo")
+    from prepare_cloud_connectors import REVISION as ARTCRAFT_REV
+    ai_source = ROOT / '.runtime' / f'craft-ai-integrations-{ARTCRAFT_REV[:12]}'
+    if ai_source.is_dir():
+        for name in ('LICENSE-MIT', 'LICENSE-APACHE'):
+            shutil.copyfile(ai_source / name, licenses / ('Craft-AI-' + name))
     for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"):
         shutil.copyfile(upstream / name, licenses / ("PhotoCraft-" + name))
     license_candidates = [path for directory in ("assets", "crates") for path in (upstream / directory).rglob("*")]
@@ -199,14 +220,17 @@ def build(args):
         destination.mkdir()
         for name in ('LICENSE-MIT', 'LICENSE-APACHE', 'gengate-source.json'):
             shutil.copyfile(translations / name, destination / name)
+        if (translations / 'language-data').is_dir():
+            shutil.copyfile(translations / 'ATTRIBUTION.md', destination / 'ATTRIBUTION.md')
+            shutil.copytree(translations / 'language-data/licences', destination / 'language-data/licences')
     if (upstream / '.gengate-build/eframe').is_dir():
         for name in ('LICENSE-MIT', 'LICENSE-APACHE'):
             destination = licenses / 'eframe' / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(upstream / '.gengate-build/eframe' / name, destination)
-    if any(entry["hostVersion"] in ("0.12.0", "0.15.1", "0.16.0", "0.17.0", "0.18.0", "0.19.0", "0.20.1", "0.20.2", "0.21.0", "0.22.0", "0.23.1", "0.24.4") for entry in catalog["patches"]):
+    if any(entry["hostVersion"] in ("0.12.0", "0.15.1", "0.16.0", "0.17.0", "0.18.0", "0.19.0", "0.20.1", "0.20.2", "0.21.0", "0.22.0", "0.23.1", "0.24.4", "0.24.6", "0.25.0") for entry in catalog["patches"]):
         from prepare_craft_fonts import prepare as prepare_fonts
-        fonts = prepare_fonts("0.24.4" if any(entry["hostVersion"] == "0.24.4" for entry in catalog["patches"]) else "0.17.0" if any(entry["hostVersion"] in ("0.17.0", "0.18.0", "0.19.0", "0.20.1", "0.20.2", "0.21.0", "0.22.0", "0.23.1", "0.24.4") for entry in catalog["patches"]) else "0.16.0")
+        fonts = prepare_fonts("0.24.4" if any(entry["hostVersion"] in ("0.24.4", "0.24.6", "0.25.0") for entry in catalog["patches"]) else "0.17.0" if any(entry["hostVersion"] in ("0.17.0", "0.18.0", "0.19.0", "0.20.1", "0.20.2", "0.21.0", "0.22.0", "0.23.1", "0.24.4", "0.24.6", "0.25.0") for entry in catalog["patches"]) else "0.16.0")
         for path in (fonts / "fonts").rglob("OFL.txt"):
             destination = licenses / "craft-fonts" / path.relative_to(fonts)
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -241,7 +265,7 @@ def build(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    base = ROOT / ".runtime/photocraft-0.24.4"
+    base = ROOT / ".runtime/photocraft-0.25.0"
     parser.add_argument("--upstream", type=Path, default=base)
     parser.add_argument("--patches", type=Path, required=True, help="Verified editor-patches.json and binary deltas")
     parser.add_argument("--core", type=Path)

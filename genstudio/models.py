@@ -10,6 +10,7 @@ FILES = {
 TEXT_ENCODERS = ("qwen3vl_8b_w4a8.safetensors", "qwen3vl_8b_int8_convrot.safetensors", "qwen3vl_8b_bf16.safetensors")
 FLUX = "flux-3-image-klein"
 FIBO = "fibo-2-edit-turbo"
+IDEOGRAM = "ideogram-4.6-dev-int8"
 MODELS = {
     MODEL: {"label": "Qwen Image 2.1", "references": 10, "grid": 32,
             "files": FILES, "text_encoders": TEXT_ENCODERS},
@@ -27,6 +28,12 @@ MODELS = {
                "text_encoder": ("qwen3vl_4b_int8_convrot.safetensors", ("text_encoders", "clip")),
                "vae": ("flux2-vae.safetensors", ("vae",)),
            }, "text_encoders": ("qwen3vl_4b_int8_convrot.safetensors", "qwen3vl_4b_bf16.safetensors")},
+    IDEOGRAM: {"label": "Ideogram 4.6 Dev INT8", "references": 10, "grid": 16,
+              "files": {
+                  "diffusion_model": ("ideogram_4.6_int8_convrot.safetensors", ("diffusion_models", "unet")),
+                  "text_encoder": ("qwen3vl_8b_int8_convrot.safetensors", ("text_encoders", "clip")),
+                  "vae": ("flux2-vae.safetensors", ("vae",)),
+              }, "text_encoders": ("qwen3vl_8b_int8_convrot.safetensors", "qwen3vl_8b_bf16.safetensors")},
 }
 UPSAMPLERS = ("qwen3.5_9b_flux3_prompt_upsampler_w4a8.safetensors",
               "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors",

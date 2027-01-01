@@ -78,7 +78,16 @@ pub fn properties(app:&mut PhotocraftApp,ui:&mut egui::Ui,layer:&Layer)->bool {
         }
     }
     let Some(gallery)=cache.gallery.clone() else { app.ai_layers=cache;return true };
-    let prompt=ui.add_sized(vec2(ui.available_width(),62.0),egui::TextEdit::multiline(&mut cache.text).hint_text("Prompt goes here…").id_salt(("ai-layer-prompt",doc,layer.id)));
+    use craft::ui::contract::{Bind, Props as _, Show as _, Sizing};
+    use craft::ui::text::TextField;
+    let prompt = TextField::new("Generation prompt", Bind::bound(&mut cache.text))
+        .placeholder("Prompt goes here…")
+        .lines(3)
+        .limit(6000)
+        .escape_keeps()
+        .sizing(Sizing::FillWidth)
+        .id_salt(("ai-layer-prompt", doc, layer.id))
+        .show(ui).response;
     let generate=ui.add_enabled(gallery.variants.len()<32 && layer.mask.is_some() && !layer.locks.all && !layer.locks.pixels,egui::Button::new("Generate"));
     let can_select=app.session.is_enabled("genstudio.ai.select") && !layer.locks.all && !layer.locks.pixels;
     let mut selection=None;
@@ -205,15 +214,77 @@ pub fn show_bar(app:&mut PhotocraftApp,ui:&mut egui::Ui,xf:&ViewXform,index:usiz
     });
     app.ai_layers.bar_info=info;
     if generate {
-        let text=app.ui.gen_studio.selection_prompt.clone();
-        let layer=if let Some(id)=existing {Ok(id.0)} else {
-            app.run("edit.aiFill",json!({"prompt":text})).and_then(|value|value["layer"].as_u64().ok_or_else(||"Ai Fill layer was not created".into()))
-        };
-        match layer.and_then(|layer|app.run("genstudio.ai.generate",json!({"layer":layer,"prompt":text}))) {
-            Ok(_)=>{app.ui.mask_target=false;app.ui.properties_layer=app.session.active().and_then(|st|st.active_layer).map(|id|id.0);app.ui.panels.properties=true;},
-            Err(error)=>failure(app,error),
-        }
+        generate_selection(app, existing);
     }
+}
+
+fn generate_selection(app: &mut PhotocraftApp, existing: Option<LayerId>) {
+    let text=app.ui.gen_studio.selection_prompt.clone();
+    let layer=if let Some(id)=existing {Ok(id.0)} else {
+        app.run("edit.aiFill",json!({"prompt":text})).and_then(|value|value["layer"].as_u64().ok_or_else(||"Ai Fill layer was not created".into()))
+    };
+    match layer.and_then(|layer|app.run("genstudio.ai.generate",json!({"layer":layer,"prompt":text}))) {
+        Ok(_)=>{app.ui.mask_target=false;app.ui.properties_layer=app.session.active().and_then(|st|st.active_layer).map(|id|id.0);app.ui.panels.properties=true;},
+        Err(error)=>failure(app,error),
+    }
+}
+
+pub(crate) fn selection_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
+    use craft::behavior::kurbo::Point;
+    use craft::ui::canvas_controls::TaskBar;
+    use craft::ui::contract::{Bind, Props as _, Show as _};
+    use craft::ui::text::TextField;
+
+    if !app.ui.panels.context_task_bar || app.ui.gen_studio.hide_ai_bar || app.dialog_open()
+        || app.ui.transform.is_some() || crate::canvas::tools::gengate_gesture_active(app)
+    {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    let doc = st.doc.id;
+    let selection = genstudio_ai::selected_bounds(&app.session);
+    if selection.is_empty() || !app.session.is_enabled("edit.aiFill") { return false; }
+    let existing = reusable(app);
+    if let Some(id) = existing
+        && let Some(layer) = app.session.active().and_then(|st| st.doc.layer(id))
+        && let Ok(gallery) = genstudio_ai::gallery(layer)
+        && app.ai_layers.bar_target != Some((doc, id, gallery.active))
+    {
+        app.ui.gen_studio.selection_prompt = gallery.prompt.clone();
+        app.ai_layers.bar_saved_prompt = gallery.prompt;
+        app.ai_layers.bar_target = Some((doc, id, gallery.active));
+    } else if existing.is_none() {
+        app.ai_layers.bar_target = None;
+    }
+    let (left, top, right, bottom) = (f64::from(selection.x0), f64::from(selection.y0), f64::from(selection.x1), f64::from(selection.y1));
+    let anchor = [Point::new(left, top), Point::new(right, top), Point::new(right, bottom), Point::new(left, bottom)];
+    let enabled = app.session.job_on(doc).is_none();
+    let mut place = app.ui.panels.task_bar;
+    let mut generate = false;
+    let shown = TaskBar::new(tl!("Contextual Task Bar"), &anchor, Bind::bound(&mut place)).show(ui, area, |ui, cx| {
+        let prompt = TextField::new(tl!("Generation prompt"), Bind::bound(&mut app.ui.gen_studio.selection_prompt))
+            .width_chars(((area.width() - 150.0) / 8.0).clamp(14.0, 42.0) as u16)
+            .placeholder(tl!("Prompt goes here…"))
+            .limit(6000)
+            .escape_keeps()
+            .id_salt(("ai-selection-prompt", doc))
+            .show(ui).response;
+        let button = ui.add_enabled(enabled, egui::Button::new(tl!("Generate")));
+        generate = button.clicked();
+        app.ai_layers.bar_info = json!({"prompt":app.ui.gen_studio.selection_prompt,"promptRect":rect(prompt.rect),"generateRect":rect(button.rect),"enabled":enabled});
+        cx.more_menu(ui);
+    });
+    app.ui.panels.task_bar = place;
+    if shown.output.hide {
+        app.ui.panels.context_task_bar = false;
+        app.ai_layers.bar_info = Value::Null;
+    } else {
+        let r = shown.output.rect;
+        app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+        app.ai_layers.bar_info["rect"] = rect(r);
+        if generate { generate_selection(app, existing); }
+    }
+    true
 }
 
 #[cfg(test)]

@@ -19,7 +19,11 @@ pub struct Library {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Edit { path: String, value: Metadata }
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Cache { root: String, folder: Option<String>, pending: Option<u64>, entries: Vec<Entry>, error: String, edit: Option<Edit>, info: Value, browser_position: crate::genstudio_ui::FloatingPosition, settings_position: crate::genstudio_ui::FloatingPosition }
+struct Cache {
+    root: String, folder: Option<String>, pending: Option<u64>, entries: Vec<Entry>, error: String,
+    edit: Option<Edit>, info: Value, restore_width: Option<f32>,
+    browser_position: crate::genstudio_ui::FloatingPosition, settings_position: crate::genstudio_ui::FloatingPosition,
+}
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -53,6 +57,35 @@ pub fn append(prompt: &mut String, triggers: &str) {
 }
 #[derive(Clone)]
 pub struct Drag { pub name: String, pub triggers: String }
+pub fn browser_viewport() -> egui::ViewportId { egui::ViewportId::from_hash_of("gengate-loras-native") }
+pub fn settings_viewport() -> egui::ViewportId { egui::ViewportId::from_hash_of("gengate-lora-settings-native") }
+pub fn set_work_height(ctx: &egui::Context, points: f32) {
+    ctx.data_mut(|d| d.insert_temp(browser_viewport().0.with("work-height"), points));
+}
+
+fn browser_height(chrome: f32, entries: usize, row_height: f32, work_height: f32) -> f32 {
+    // The heading occupies a row even in an empty directory.
+    let full = chrome + (entries as f32 + 1.0) * (row_height + ROW_GAP) - ROW_GAP;
+    full.ceil().min((work_height - 24.0).clamp(128.0, 650.0))
+}
+
+fn fit_window(ctx: &egui::Context, size: egui::Vec2) {
+    // Compare physical pixels to avoid repeated resize requests at fractional DPI.
+    let scale = ctx.pixels_per_point();
+    if (ctx.content_rect().size() * scale).round() != (size * scale).round() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    }
+}
+
+const ROW_GAP: f32 = 2.0;
+fn row_height(ui: &egui::Ui) -> f32 {
+    // The fallback font for the settings glyph can be taller than Latin
+    // text. The virtual list, grid and native frame must use the same pitch.
+    let gear = egui::WidgetText::from("\u{2699}").into_galley(
+        ui, None, f32::INFINITY, egui::TextStyle::Button);
+    ui.spacing().interact_size.y.max(34.0)
+        .max(gear.size().y + 2.0 * ui.spacing().button_padding.y).ceil()
+}
 pub fn info(app: &PhotocraftApp) -> Value {
     let state = &app.ui.gen_studio.workspace.loras;
     json!({"open": state.open, "available": available(&root(app)), "selected":selected(state,&root(app)), "browser":state.cache.info})
@@ -136,12 +169,14 @@ fn name_cell_icon(ui: &mut egui::Ui, width:f32, key:&str, text:&str, sense:egui:
 
 fn files(ui: &mut egui::Ui, lib: &mut Library, entries: &[Entry], actions: &mut Vec<(&'static str,Value)>) -> Vec<Value> {
     let mut rows=Vec::new();
-    egui::ScrollArea::vertical().id_salt("gengate-loras-files").min_scrolled_height(92.0).show_rows(ui,28.0,entries.len(),|ui,range|{
+    let row_height = row_height(ui);
+    ui.spacing_mut().item_spacing.y = ROW_GAP;
+    egui::ScrollArea::vertical().id_salt(("gengate-loras-files",&lib.folder)).min_scrolled_height(row_height).show_rows(ui,row_height,entries.len()+1,|ui,range|{
         let gap=8.0;
         let settings_width=ui.spacing().interact_size.x.max(40.0);
         let name_width=(ui.available_width()-24.0-64.0-settings_width-3.0*gap).max(180.0);
         let mut divisions=None;
-        let table=egui::Grid::new("gengate-loras-table").num_columns(4).striped(true).min_col_width(0.0).min_row_height(26.0).spacing([gap,2.0]).show(ui,|ui|{
+        let table=egui::Grid::new("gengate-loras-table").num_columns(4).striped(true).min_col_width(0.0).min_row_height(row_height).spacing([gap,ROW_GAP]).show(ui,|ui|{
             if range.start==0 {
                 let a=name_cell(ui,24.0,"heading-enabled","",egui::Sense::hover());
                 let b=name_cell(ui,64.0,"heading-strength","Strength",egui::Sense::hover());
@@ -149,7 +184,7 @@ fn files(ui: &mut egui::Ui, lib: &mut Library, entries: &[Entry], actions: &mut 
                 name_cell(ui,settings_width,"heading-settings","",egui::Sense::hover());ui.end_row();
                 divisions=Some([a.rect.right()+gap*0.5,b.rect.right()+gap*0.5,c.rect.right()+gap*0.5]);
             }
-            for entry in entries.get(range).unwrap_or_default() {
+            for entry in entries.get(range.start.saturating_sub(1)..range.end.saturating_sub(1)).unwrap_or_default() {
                 let metadata=lib.metadata.get(&entry.path).cloned().unwrap_or_default();
                 if entry.directory {
                     let a=name_cell(ui,24.0,"folder-enabled","",egui::Sense::hover());
@@ -175,7 +210,7 @@ fn files(ui: &mut egui::Ui, lib: &mut Library, entries: &[Entry], actions: &mut 
                 let r=name_cell(ui,name_width,&entry.path,name,egui::Sense::click_and_drag()).on_hover_text(&entry.path).on_hover_cursor(egui::CursorIcon::Grab);
                 r.dnd_set_drag_payload(Drag { name:name.into(), triggers:metadata.triggers.clone() });
                 if r.clicked() && choice.enabled {actions.push(("genstudio.loras.append",json!({"path":entry.path})));}
-                let settings=ui.add_sized([settings_width,26.0],egui::Button::new("\u{2699}")).on_hover_text("LoRA settings");
+                let settings=ui.add_sized([settings_width,row_height],egui::Button::new("\u{2699}")).on_hover_text("LoRA settings");
                 if settings.clicked(){actions.push(("genstudio.loras.settings",json!({"path":entry.path})));}
                 divisions=Some([cell.response.rect.right()+gap*0.5,strength.rect.right()+gap*0.5,r.rect.right()+gap*0.5]);
                 rows.push(json!({"path":entry.path,"directory":false,"name":name,"enabled":choice.enabled,"strength":choice.strength,"triggers":metadata.triggers,
@@ -205,7 +240,7 @@ fn drag_preview(ctx: &egui::Context) -> Value {
     json!({"name":payload.name,"position":[at.x,at.y]})
 }
 
-pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
+pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context, native: bool) {
     let models=root(app);
     let mut state=std::mem::take(&mut app.ui.gen_studio.workspace.loras);
     if state.cache.root!=models { state.cache=Cache { root:models.clone(), ..Default::default() }; }
@@ -229,14 +264,24 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         let mut open=state.open;
         let mut actions=Vec::new();
-        let mut header=None;
         let collapsed=state.collapsed;
-        let window=egui::Window::new("LoRAs").id(egui::Id::new(if collapsed {"gengate-loras-chip"}else{"gengate-loras"})).title_bar(false).collapsible(false).movable(false)
+        let mut panel = |ctx: &egui::Context, detached: bool| {
+        let mut header=None;
+        let mut window=egui::Window::new("LoRAs").id(egui::Id::new(if collapsed {"gengate-loras-chip"}else{"gengate-loras"})).title_bar(false).collapsible(false).movable(false)
             .default_pos(ctx.content_rect().min+egui::vec2(24.0,100.0)).default_size(egui::vec2(570.0,380.0)).min_width(410.0)
-            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::symmetric(8,4)));
-        let window=if collapsed {window.auto_sized()}else{window};
-        let response=state.cache.browser_position.prepare(ctx,window).show(ctx,|ui|{
+            .frame(crate::genstudio_ui::palette_frame(ctx,detached,collapsed));
+        if detached { window = window.fixed_pos(egui::Pos2::ZERO).fixed_size(ctx.content_rect().size()); }
+        else if collapsed { window = window.auto_sized(); }
+        if !detached { window = state.cache.browser_position.prepare(ctx,window); }
+        let response=window.show(ctx,|ui|{
+            if detached { ui.set_min_size(ui.available_size()); }
             let title=crate::genstudio_ui::floating_title(ui,"LoRAs");
+            if detached && collapsed {
+                let text = ui.fonts_mut(|f|f.layout_job(title.clone())).size();
+                let button = ui.spacing().interact_size.y;
+                let width = text.x + 2.0 * (button + ui.spacing().item_spacing.x) + 16.0;
+                fit_window(ctx, egui::vec2(width.ceil(), text.y.max(button) + 8.0));
+            }
             let h=crate::genstudio_ui::floating_header(ui,"gengate-loras","LoRAs",title,Some(collapsed));
             open= !h.close.clicked();header=Some(h);
             if collapsed {return;}
@@ -246,21 +291,54 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                         let parent=lib.folder.rsplit_once('/').map_or("",|(a,_)|a);
                         actions.push(("genstudio.loras.configure",json!({"folder":parent})));
                     }
-                    ui.label(if lib.folder.is_empty(){"loras".into()}else{format!("loras/{}",lib.folder)});
-                    if ui.button("\u{21bb}").on_hover_text("Refresh").clicked(){state.cache.folder=None;}
+                    let path = if lib.folder.is_empty(){"loras".into()}else{format!("loras/{}",lib.folder)};
+                    let refresh_width = ui.spacing().interact_size.x.max(32.0);
+                    ui.add_sized([ui.available_width()-refresh_width-ui.spacing().item_spacing.x,ui.spacing().interact_size.y],
+                        egui::Label::new(&path).truncate()).on_hover_text(&path);
+                    if ui.add_sized([refresh_width,ui.spacing().interact_size.y],egui::Button::new("\u{21bb}")).on_hover_text("Refresh").clicked(){state.cache.folder=None;}
                 });
                 ui.separator();
                 if state.cache.pending.is_some(){ui.spinner();ctx.request_repaint_after(std::time::Duration::from_millis(80));}
                 if !state.cache.error.is_empty(){ui.colored_label(crate::theme::Tokens::get(ctx).text_dim,&state.cache.error);}
+                if detached && state.cache.pending.is_none() {
+                    let work = ctx.data(|d| d.get_temp::<f32>(browser_viewport().0.with("work-height")))
+                        .or_else(||ctx.input(|i| i.viewport().monitor_size.map(|s|s.y))).unwrap_or(720.0);
+                    // Bottom frame margins (12 + 4) and half the grid's
+                    // outer spacing keep the last button inside the clip.
+                    let height = browser_height(ui.cursor().top()+20.0, state.cache.entries.len(), row_height(ui), work);
+                    let width = state.cache.restore_width.take().unwrap_or(ctx.content_rect().width());
+                    fit_window(ctx,egui::vec2(width.max(425.0),height));
+                }
                 let rows=files(ui,lib,&state.cache.entries,&mut actions);
                 state.cache.info=json!({"folder":lib.folder,"rows":rows,"loading":state.cache.pending.is_some(),"error":state.cache.error});
             });
         });
         if let (Some(response),Some(header))=(response,header) {
-            state.cache.browser_position.finish(ctx,response.response.rect,&header);
+            if detached && header.drag.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            } else if !detached { state.cache.browser_position.finish(ctx,response.response.rect,&header); }
             state.cache.info["window"]=header_info(response.response.rect,&header);
             state.cache.info["window"]["collapsed"]=json!(collapsed);
-            if header.toggle {state.collapsed= !collapsed;}
+            if header.toggle {
+                if detached && !collapsed { state.cache.restore_width = Some(ctx.content_rect().width()); }
+                state.collapsed= !collapsed;
+                ctx.request_repaint();
+            }
+        }
+        };
+        if native {
+            let builder = crate::os_window::builder().with_title("LoRAs").with_decorations(false).with_taskbar(false)
+                .with_resizable(!collapsed)
+                .with_inner_size(if collapsed { [128.0,34.0] } else { [570.0,380.0] })
+                .with_min_inner_size(if collapsed { [64.0,24.0] } else { [425.0,128.0] });
+            let mut closed = false;
+            ctx.show_viewport_immediate(browser_viewport(),builder,|ui,class| {
+                closed = ui.ctx().input(|i|i.viewport().close_requested());
+                if !closed { panel(ui.ctx(), class != egui::ViewportClass::EmbeddedWindow); }
+            });
+            if closed { open = false; }
+        } else {
+            panel(ctx, false);
         }
         state.open=open;
         app.ui.gen_studio.workspace.loras=state;
@@ -271,14 +349,18 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let saved=state.libraries.entry(models.clone()).or_default().metadata.get(&edit.path).cloned().unwrap_or_default();
         let mut open=true;
         let mut save=false;
+        let mut panel = |ctx: &egui::Context, detached: bool| {
         let mut header=None;
-        let window=egui::Window::new("LoRA settings").id(egui::Id::new("gengate-lora-settings")).title_bar(false).collapsible(false).movable(false).resizable(false).min_width(440.0)
-            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::symmetric(8,4)));
-        let response=state.cache.settings_position.prepare(ctx,window).show(ctx,|ui|{
+        let mut window=egui::Window::new("LoRA settings").id(egui::Id::new("gengate-lora-settings")).title_bar(false).collapsible(false).movable(false).resizable(false).min_width(440.0)
+            .frame(crate::genstudio_ui::palette_frame(ctx,detached,false));
+        if detached { window = window.fixed_pos(egui::Pos2::ZERO).fixed_size(ctx.content_rect().size()); }
+        else { window = state.cache.settings_position.prepare(ctx,window); }
+        let response=window.show(ctx,|ui|{
+            if detached { ui.set_min_size(ui.available_size()); }
             let title=crate::genstudio_ui::floating_title(ui,"LoRA settings");
             let h=crate::genstudio_ui::floating_header(ui,"gengate-lora-settings","LoRA settings",title,None);
             open= !h.close.clicked();header=Some(h);
-            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8,12)).show(ui,|ui|{
+            let body = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8,12)).show(ui,|ui|{
                 let mut fields=Vec::new();
                 egui::Grid::new("gengate-lora-metadata").show(ui,|ui|{
                     ui.label("Name");let r=ui.add(egui::TextEdit::singleline(&mut edit.value.name).desired_width(310.0).min_size(egui::vec2(310.0,26.0)).char_limit(200));fields.push(r.rect);ui.end_row();
@@ -287,10 +369,28 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 let button=ui.add_enabled(saved!=edit.value,egui::Button::new("Save"));save=button.clicked();
                 state.cache.info["settings"]=json!({"path":edit.path,"dirty":saved!=edit.value,"fields":fields.iter().map(|r|rect_value(*r)).collect::<Vec<_>>(),"saveRect":rect_value(button.rect)});
             });
+            if detached {
+                fit_window(ctx, egui::vec2(470.0,(body.response.rect.bottom()+4.0).ceil()));
+            }
         });
         if let (Some(response),Some(header))=(response,header) {
-            state.cache.settings_position.finish(ctx,response.response.rect,&header);
+            if detached && header.drag.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            } else if !detached { state.cache.settings_position.finish(ctx,response.response.rect,&header); }
             state.cache.info["settings"]["window"]=header_info(response.response.rect,&header);
+        }
+        };
+        if native {
+            let builder = crate::os_window::builder().with_title("LoRA Settings").with_taskbar(false)
+                .with_decorations(false).with_resizable(false).with_inner_size([470.0, 152.0]);
+            let mut closed = false;
+            ctx.show_viewport_immediate(settings_viewport(),builder,|ui,class| {
+                closed = ui.ctx().input(|i|i.viewport().close_requested());
+                if !closed { panel(ui.ctx(), class != egui::ViewportClass::EmbeddedWindow); }
+            });
+            if closed { open = false; }
+        } else {
+            panel(ctx, false);
         }
         if save {state.libraries.entry(models).or_default().metadata.insert(edit.path.clone(),edit.value.clone());}
         if open{state.cache.edit=Some(edit);}
@@ -302,6 +402,14 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_grows_until_it_needs_scrolling() {
+        let height = |rows, work| browser_height(100.0, rows, 26.0, work);
+        assert!(height(0, 900.0) < height(1, 900.0));
+        assert!(height(1, 900.0) < height(36, 900.0));
+        assert!(height(36, 450.0) < 450.0);
+        assert_eq!(height(36, 450.0), height(1000, 450.0));
+    }
     #[test]
     fn restored_layers_replace_enabled_adapters_but_preserve_aliases() {
         let mut state=State::default();

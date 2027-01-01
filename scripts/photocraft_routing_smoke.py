@@ -130,6 +130,7 @@ def main():
                 window = next(d for d in control("ui.inspect")["dialogs"] if d["id"] == dialog)
                 assert window["key"] == "preferences" and window["fields"]["page"] == "genStudio", window
                 assert window["fields"]["values"]["genStudio"]["engine"] == value["engine"]
+                assert "__genstudioView" not in window["fields"]["values"], "Internal view flags must not create a Preferences page"
                 shot("preferences-"+name)
                 draft = window["fields"]["values"]
                 draft["genStudio"]["fillEngine"] = "direct"
@@ -147,6 +148,8 @@ def main():
                 for values in (saved, actual):
                     values["presets"] = {key: parts for key, parts in values["presets"].items()
                                          if parts != component_defaults()}
+                    for tool in ("fillEngine", "removeEngine", "studioEngine"):
+                        values[tool] = values.get(tool) or values["engine"]
                 differences = {key: (saved.get(key), actual.get(key)) for key in saved.keys() | actual.keys()
                                if saved.get(key) != actual.get(key)}
                 assert actual == saved, (name, differences)

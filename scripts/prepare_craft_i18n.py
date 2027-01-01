@@ -46,6 +46,10 @@ def prepare(source):
         for name in ('LICENSE-MIT', 'LICENSE-APACHE'):
             shutil.copyfile(cache / name, overlay / name)
         marker.write_text(json.dumps({'revision': revision}), encoding='utf-8')
+    # PhotoCraft 0.25's proofing crate reads its dictionaries next to locales.
+    if (cache / 'language-data').is_dir() and not (overlay / 'language-data').is_dir():
+        shutil.copytree(cache / 'language-data', overlay / 'language-data')
+        shutil.copyfile(cache / 'ATTRIBUTION.md', overlay / 'ATTRIBUTION.md')
     if not catalogs(source):
         raise ValueError('PhotoCraft translation catalogs are missing')
     # Direct cargo test/check invocations must embed the same catalogs as Build-PhotoCraft.

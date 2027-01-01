@@ -20,10 +20,11 @@ impl ModelSpec {
         if self.zero_based || self.id == "fibo-2-edit-turbo" { self.chip(ordinal) } else { format!("image {ordinal}") }
     }
 }
-pub const MODELS: [ModelSpec; 3] = [
+pub const MODELS: [ModelSpec; 4] = [
     ModelSpec { id: "qwen-image-2.1-turbo", label: "Qwen Image 2.1", reference_limit: 10, zero_based: false },
     ModelSpec { id: "flux-3-image-klein", label: "FLUX 3", reference_limit: 10, zero_based: true },
     ModelSpec { id: "fibo-2-edit-turbo", label: "FIBO 2.0 Edit Turbo", reference_limit: 4, zero_based: false },
+    ModelSpec { id: "ideogram-4.6-dev-int8", label: "Ideogram 4.6 Dev INT8", reference_limit: 10, zero_based: false },
 ];
 pub fn model_spec(id: &str) -> Option<ModelSpec> {
     MODELS.into_iter().find(|m| m.id == id)
@@ -38,6 +39,14 @@ pub enum Engine {
     ComfyPython,
     #[serde(rename = "direct")]
     Direct,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudProvider { GptImage, Google }
+impl CloudProvider {
+    pub fn label(self) -> &'static str { match self { Self::GptImage => "GPT Image", Self::Google => "Google" } }
+    pub fn default_model(self) -> &'static str { match self { Self::GptImage => "gpt-image-2.5-flare", Self::Google => "gemini-nano-banana-2.1" } }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +100,14 @@ impl PresetComponents {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserPreset {
+    pub name: String,
+    pub family: String,
+    pub components: PresetComponents,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
     pub segmentation: crate::gengate_segmentation::Settings,
@@ -99,10 +116,15 @@ pub struct Settings {
     pub text_encoder: String,
     pub vae: String,
     pub presets: std::collections::BTreeMap<String, PresetComponents>,
+    pub user_presets: std::collections::BTreeMap<String, UserPreset>,
+    pub selected_preset: String,
     pub engine: Engine,
     pub fill_engine: Option<Engine>,
     pub remove_engine: Option<Engine>,
     pub studio_engine: Option<Engine>,
+    pub studio_cloud: Option<CloudProvider>,
+    pub gpt_image_model: String,
+    pub google_image_model: String,
     pub studio_workflow_source: String,
     pub comfy_python_startup: Startup,
     pub studio_mode: String,
@@ -168,10 +190,15 @@ impl Default for Settings {
             text_encoder: string("textEncoder"),
             vae: string("vae"),
             presets: v.get("presets").and_then(|value| serde_json::from_value(value.clone()).ok()).unwrap_or_default(),
+            user_presets: Default::default(),
+            selected_preset: String::new(),
             engine: v.get("engine").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
             fill_engine: v.get("fillEngine").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten(),
             remove_engine: v.get("removeEngine").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten(),
             studio_engine: v.get("studioEngine").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten(),
+            studio_cloud: None,
+            gpt_image_model: String::new(),
+            google_image_model: String::new(),
             studio_workflow_source: v.get("studioWorkflowSource").and_then(Value::as_str).unwrap_or("active").into(),
             comfy_python_startup: Startup::FirstRequest,
             studio_mode: v.get("studioMode").and_then(Value::as_str).unwrap_or("preset").to_owned(),
@@ -208,18 +235,26 @@ fn read_installed_defaults(path: &std::path::Path) -> Option<Value> {
 
 impl Settings {
     pub fn workflow_mode(&self) -> bool {
-        self.engine_for("studio") == Engine::ComfyGate
+        self.studio_cloud.is_none() && self.engine_for("studio") == Engine::ComfyGate
+    }
+    pub fn cloud_model(&self, provider: CloudProvider) -> &str {
+        let value = match provider { CloudProvider::GptImage => &self.gpt_image_model, CloudProvider::Google => &self.google_image_model };
+        if value.trim().is_empty() { provider.default_model() } else { value.trim() }
     }
     pub fn engine_for(&self, tool: &str) -> Engine {
         match tool { "fill" => self.fill_engine, "remove" => self.remove_engine, "studio" => self.studio_engine, _ => None }.unwrap_or(self.engine)
     }
     pub fn uses_engine(&self, engine: Engine) -> bool {
-        ["fill", "remove", "studio"].into_iter().any(|tool| self.engine_for(tool) == engine)
+        ["fill", "remove"].into_iter().any(|tool| self.engine_for(tool) == engine)
+            || self.studio_cloud.is_none() && self.engine_for("studio") == engine
     }
     pub fn uses_presets(&self) -> bool {
-        ["fill", "remove", "studio"].into_iter().any(|tool| self.engine_for(tool) != Engine::ComfyGate)
+        self.uses_engine(Engine::Direct) || self.uses_engine(Engine::ComfyPython)
     }
     pub fn components(&self) -> PresetComponents {
+        if let Some(preset)=self.user_presets.get(&self.selected_preset).filter(|preset|preset.family==self.model) {
+            return preset.components.clone();
+        }
         self.presets.get(&self.model).cloned().unwrap_or_else(|| {
             if self.presets.is_empty() {
                 PresetComponents { text_encoder: self.text_encoder.clone(), vae: self.vae.clone(), ..Default::default() }
@@ -230,7 +265,20 @@ impl Settings {
     }
     pub fn components_mut(&mut self) -> &mut PresetComponents {
         let initial = self.components();
+        if let Some(preset)=self.user_presets.get_mut(&self.selected_preset).filter(|preset|preset.family==self.model) {
+            return &mut preset.components;
+        }
         self.presets.entry(self.model.clone()).or_insert(initial)
+    }
+    pub fn save_preset(&mut self, name: &str) -> std::result::Result<(),String> {
+        let name = name.trim();
+        if name.is_empty() || name.len()>96 || name.chars().any(char::is_control) {return Err("Enter a preset name up to 96 UTF-8 bytes".into());}
+        if self.user_presets.values().any(|preset|preset.name.eq_ignore_ascii_case(name)) {return Err("That preset name is already in use".into());}
+        let id=(1..=64).map(|id|format!("preset-{id}")).find(|id|!self.user_presets.contains_key(id)).ok_or("You can save up to 64 presets")?;
+        let preset=UserPreset {name:name.into(),family:self.model.clone(),components:self.components()};
+        self.user_presets.insert(id.clone(),preset);
+        self.selected_preset=id;
+        Ok(())
     }
     pub fn startup(&self) -> Startup {
         match self.engine {
@@ -239,8 +287,8 @@ impl Settings {
             Engine::Direct => self.direct_startup,
         }
     }
-    pub fn startup_mut(&mut self) -> &mut Startup {
-        match self.engine {
+    pub fn startup_mut_for(&mut self, engine: Engine) -> &mut Startup {
+        match engine {
             Engine::ComfyGate => &mut self.comfy_startup,
             Engine::ComfyPython => &mut self.comfy_python_startup,
             Engine::Direct => &mut self.direct_startup,
@@ -248,6 +296,17 @@ impl Settings {
     }
     pub fn validate(&self) -> std::result::Result<(), String> {
         self.segmentation.validate()?;
+        if self.user_presets.len()>64 || !self.selected_preset.is_empty()
+            && self.user_presets.get(&self.selected_preset).is_none_or(|preset|preset.family!=self.model) {
+            return Err("Choose an existing user preset for this model".into());
+        }
+        for (id,preset) in &self.user_presets {
+            if !id.strip_prefix("preset-").and_then(|id|id.parse::<u32>().ok()).is_some_and(|id|(1..=64).contains(&id))
+                || preset.name.trim().is_empty() || preset.name.len()>96 || preset.name.chars().any(char::is_control) || model_spec(&preset.family).is_none() {
+                return Err("Invalid user preset".into());
+            }
+            preset.components.validate()?;
+        }
         for (preset, components) in &self.presets {
             if model_spec(preset).is_none() {
                 return Err("Unknown preset components".into());

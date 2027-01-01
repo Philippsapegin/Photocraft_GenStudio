@@ -19,6 +19,9 @@ def edit(path, old, new):
 
 def prepare(source):
     ui = source / 'crates/ui-egui/src'
+    menu_dispatch(ui)
+    selection_task_bar(ui)
+    editing_tools(ui)
     edit(source/'crates/ui-egui/Cargo.toml','[dev-dependencies]','[dev-dependencies]\nimage = { workspace = true }')
     for path in (ui/'lib.rs',ui/'canvas.rs',ui/'prefs/prefs_ui.rs'):
         rows=[]; seen=set()
@@ -83,7 +86,24 @@ def prepare(source):
     )
     heal.write_text(remove_start, encoding="utf-8")
     remove_end = '    check(ui, tl!("Create new layer"), new_layer, composite, Some(tl!("Create new layer with results")));'
-    edit(heal, remove_end, remove_end + '\n    check(ui, "Ai Fill", bind_tracked!(app.ui.tool_options => remove_ai_fill), true, None);')
+    if 'fn generative_mode(' in remove_start:
+        edit(heal, '    let mut picked = app.ui.tool_options.remove_generative;', '''    let mut picked = app.ui.tool_options.remove_generative;
+    if app.ui.tool_options.remove_ai_fill && picked.mode == GenerativeMode::Off { picked.mode = GenerativeMode::On; }
+    let initial = picked;''')
+        edit(heal, 'Radio::new(GenerativeMode::On).label(tl!("Generative AI on").to_owned()).enabled(false).tooltip(why).show(ui);',
+             'Radio::new(GenerativeMode::On).label(tl!("Generative AI on").to_owned()).tooltip(tl!("Use the GenGate engine assigned to AI Remove Brush.").to_owned()).show(ui);')
+        edit(heal, '    if picked != app.ui.tool_options.remove_generative {', '''    if picked.mode != initial.mode {
+        app.ui.tool_options.remove_ai_fill = picked.mode == GenerativeMode::On;
+    }
+    if picked != app.ui.tool_options.remove_generative {''')
+        edit(heal, '    let off = picked.mode == GenerativeMode::Off;', '    let off = true; // GenGate uses the configured tool engine instead of the native Cloud/Device selector.')
+        routing = ui / 'tools/retouch_ui.rs'
+        remove_on = 'o.remove_ai_fill || o.remove_generative.mode == crate::state::GenerativeMode::On'
+        edit(routing, 'if tool == Tool::Remove && o.remove_ai_fill {', f'if tool == Tool::Remove && ({remove_on}) {{')
+        edit(routing, '"useAiFill": o.remove_ai_fill}', f'"useAiFill": ({remove_on})}}')
+        remove_mode_tests(ui)
+    else:
+        edit(heal, remove_end, remove_end + '\n    check(ui, "Ai Fill", bind_tracked!(app.ui.tool_options => remove_ai_fill), true, None);')
     select = ui / 'tools/retouch_ui/bar/select.rs'
     edit(select, 'pub(super) fn object_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {',
          '''pub(super) fn object_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
@@ -91,6 +111,14 @@ def prepare(source):
     check(ui, "Ai Select", bind_tracked!(app.ui.tool_options => object_ai_select), enabled, None);''')
     path = ui / 'tools/retouch_ui.rs'
     text = path.read_text('utf-8')
+    # AI selection needs a rectangle. Preserve native Object Finder clicks
+    # when the user switches AI selection off.
+    click = '    if (w < OBJECT_SELECTION_MIN_RECT_SIDE || h < OBJECT_SELECTION_MIN_RECT_SIDE) && app.ui.tool_options.object_finder {'
+    if click in text and 'if ai_select && (w < OBJECT_SELECTION_MIN_RECT_SIDE' not in text:
+        text = text.replace(click, '''    if ai_select && (w < OBJECT_SELECTION_MIN_RECT_SIDE || h < OBJECT_SELECTION_MIN_RECT_SIDE) {
+        return;
+    }
+''' + click, 1)
     text = text.replace('"hardEdge": hard_edge, "recordEmptyArea": true}', '"hardEdge": hard_edge, "recordEmptyArea": true, "aiSelect": ai_select}')
     path.write_text(text, encoding='utf-8')
     reset = ui / 'tools/tool_reset.rs'
@@ -116,6 +144,133 @@ def prepare(source):
     prepare_tests(ui)
 
 
+def menu_dispatch(ui):
+    # 0.25 routes the menu, shortcuts and automation through the typed
+    # dispatcher. Only the legacy wrapper still calls invoke_unguarded.
+    path = ui / 'menus/invoke.rs'
+    if not path.is_file():
+        return
+    text = path.read_text('utf-8')
+    if 'fn invoke_unguarded_typed(' not in text:
+        return
+    hook = 'if let Some(result) = crate::genstudio_ui::menu(app, id, &params)'
+    if text.count(hook) != 1:
+        raise ValueError('Expected a single GenGate command dispatcher')
+    before, typed = text.split('fn invoke_unguarded_typed(', 1)
+    if hook in typed:
+        return
+    before, count = re.subn(re.escape(hook) + r'\s*\{\s*return result;\s*\}', '', before)
+    anchor = '    if let Some(result) = before_save(app, id, &params) {'
+    if count != 1 or typed.count(anchor) != 1:
+        raise ValueError('PhotoCraft typed command dispatcher changed')
+    typed = typed.replace(anchor, '    ' + hook + ' {\n        return result.map_err(EngineError::Other);\n    }\n' + anchor)
+    path.write_text(before + 'fn invoke_unguarded_typed(' + typed, encoding='utf-8')
+
+
+def selection_task_bar(ui):
+    display = ui / 'canvas/document_display.rs'
+    text = display.read_text('utf-8')
+    text = text.replace('crate::genstudio_ai_ui::show_bar(app, ui, &xf, host.idx);',
+                        'if app.session.active_index() == Some(host.idx) { app.ai_layers.bar_info = serde_json::Value::Null; }')
+    display.write_text(text, encoding='utf-8')
+    if (ui / 'tools/selection_task_bar.rs').exists():
+        # 0.25 adds its own selection bar. Preserve crop/transform priority
+        # and fall back to the stock bar when GenGate is hidden or ineligible.
+        native = 'crate::tools::selection_task_bar::show(app, ui, bar_area)'
+        edit(display, '    drawn |= ' + native + ';', '''    if !drawn {
+        drawn = (crate::tools::selection_task_bar::eligible(app)
+            && !crate::view_cmds::chrome_hiding_in(app, ui)
+            && crate::genstudio_ai_ui::selection_task_bar(app, ui, bar_area))
+            || ''' + native + ''';
+    }''')
+    else:
+        edit(display, '        if !drawn {\n            crate::tools::place_action_bar::draw(app, ui, bar_area);',
+             '        if !drawn && !crate::genstudio_ai_ui::selection_task_bar(app, ui, bar_area) {\n            crate::tools::place_action_bar::draw(app, ui, bar_area);')
+    path = ui / 'genstudio_ai_ui.rs'
+    if (ui / 'tools/selection_task_bar.rs').exists():
+        edit(path, '    let mut place = app.ui.panels.task_bar;', '''    app.ui.enter_task_bar_context(crate::state::TaskBarContext::Selection {
+        doc: doc.0, bounds: [selection.x0, selection.y0, selection.x1, selection.y1],
+    });
+    let mut place = app.ui.panels.task_bar;''')
+    text = path.read_text('utf-8').replace('pub fn show_bar(', '#[cfg(test)]\npub fn show_bar(')
+    text = text.replace('use crate::{PhotocraftApp,canvas::ViewXform,theme::Tokens};',
+                        'use crate::PhotocraftApp;\n#[cfg(test)]\nuse crate::{canvas::ViewXform,theme::Tokens};')
+    text = text.replace('use egui::{TextureHandle,TextureOptions,pos2,vec2};',
+                        'use egui::{TextureHandle,TextureOptions,vec2};\n#[cfg(test)]\nuse egui::pos2;')
+    path.write_text(text, encoding='utf-8')
+
+
+def editing_tools(ui):
+    bar = ui / 'tools/crop_ui/bar.rs'
+    text = bar.read_text('utf-8')
+    if 'gengate-crop-output' in text:
+        bar.write_text(text.replace('app.ui.gen_studio.selection_prompt', 'app.ui.gen_studio.crop_prompt'), encoding='utf-8')
+    anchor = '    if out.settings_changed || out.ratio.is_some() || out.selection {'
+    edit(bar, anchor, '''    egui::ComboBox::from_id_salt("gengate-crop-output")
+        .selected_text(if app.ui.gen_studio.crop_expand { tl!("Generative Expand") } else { tl!("Crop") })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut app.ui.gen_studio.crop_expand, false, tl!("Crop"));
+            ui.selectable_value(&mut app.ui.gen_studio.crop_expand, true, tl!("Generative Expand"));
+        });
+    if app.ui.gen_studio.crop_expand {
+        ui.add(egui::TextEdit::singleline(&mut app.ui.gen_studio.crop_prompt).desired_width(160.0)
+            .hint_text(tl!("Prompt goes here…")));
+    }
+''' + anchor)
+    crop = ui / 'tools/crop_ui.rs'
+    text = crop.read_text('utf-8')
+    if 'let command = if app.ui.gen_studio.crop_expand' in text:
+        if 'let rect = commit.frame.rect;' not in text.split('let command = if app.ui.gen_studio.crop_expand', 1)[1]:
+            text = text.replace('        params = json!({"x": rect.x0.round() as i64,',
+                                '        let rect = commit.frame.rect;\n        params = json!({"x": rect.x0.round() as i64,')
+        crop.write_text(text.replace('app.ui.gen_studio.selection_prompt', 'app.ui.gen_studio.crop_prompt'), encoding='utf-8')
+    anchor = '    match app.run("image.crop", params) {'
+    edit(crop, anchor, '''    let command = if app.ui.gen_studio.crop_expand {
+        if commit.frame.angle != 0.0 || commit.target.is_some() {
+            crate::notices::error(app, tl!("Generative Expand needs a straight crop with no resampling.").to_owned());
+            return false;
+        }
+        let rect = commit.frame.rect;
+        params = json!({"x": rect.x0.round() as i64, "y": rect.y0.round() as i64,
+            "width": px(rect.width()), "height": px(rect.height()), "prompt": app.ui.gen_studio.crop_prompt});
+        "genstudio.expand"
+    } else { "image.crop" };
+    match app.run(command, params) {''')
+    image = ui / 'tools/place_action_bar.rs'
+    harmonize_calls = image.read_text('utf-8').count('"genstudio.harmonize"')
+    if harmonize_calls > 1:
+        raise ValueError('Repeated Harmonize hooks in place_action_bar.rs. Prepare from a clean PhotoCraft source.')
+    if harmonize_calls == 0:
+        edit(image, '    cx.more_menu(ui);', '''    if app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| {
+        !st.doc.is_background(id) && st.doc.layer(id).is_some_and(|layer| layer.visible && layer.surface().is_some())
+    })) && Button::new(tl!("Harmonize")).show(ui).clicked() {
+        if let Err(message) = app.run("genstudio.harmonize", json!({})) { crate::notices::error(app, message); }
+    }
+    cx.more_menu(ui);''')
+
+
+def remove_mode_tests(ui):
+    path = ui / 'tools/remove_generative_mode_tests.rs'
+    text = path.read_text('utf-8')
+    text = text.replace('fn auto_and_on_are_greyed_and_say_why()', 'fn auto_stays_disabled_and_on_selects_gen_gate()')
+    text = text.replace('for label in [AUTO, ON] {', 'for label in [AUTO] {')
+    text = text.replace('assert_eq!(h.state().ui.tool_options.remove_generative.mode, GenerativeMode::Off, "a greyed choice takes no pick");',
+                        'assert_eq!(h.state().ui.tool_options.remove_generative.mode, GenerativeMode::On);\n'
+                        '    assert!(h.state().ui.tool_options.remove_ai_fill, "On selects the configured GenGate engine");')
+    text = text.replace('assert!(!disabled(&radio(&h, CLOUD)) && !disabled(&radio(&h, DEVICE)), "Cloud and Device live while On");',
+                        'assert!(disabled(&radio(&h, CLOUD)) && disabled(&radio(&h, DEVICE)), "GenGate uses the configured engine");')
+    text = text.replace('fn every_mode_keeps_todays_remove_params_and_fill()', 'fn off_and_auto_use_native_remove_while_on_routes_to_gen_gate()')
+    text = text.replace('assert_eq!(off, json!({"sampleAllLayers": false, "newLayer": false}));',
+                        'assert_eq!(off, json!({"sampleAllLayers": false, "newLayer": false, "useAiFill": false}));')
+    text = text.replace('for mode in [GenerativeMode::Auto, GenerativeMode::On] {\n        o.remove_generative.mode = mode;\n        assert_eq!(super::remove_params(&o, true, false), off, "{mode:?} sends the params Off sends");\n    }',
+                        'o.remove_generative.mode = GenerativeMode::Auto;\n'
+                        '    assert_eq!(super::remove_params(&o, true, false), off);\n'
+                        '    o.remove_generative.mode = GenerativeMode::On;\n'
+                        '    assert_eq!(super::remove_params(&o, true, false)["useAiFill"], true);')
+    text = text.replace('    assert_eq!(fill(GenerativeMode::On), today, "On fills as Off does");\n', '')
+    path.write_text(text, encoding='utf-8')
+
+
 def prefs(ui):
     base = ui / 'prefs/prefs_ui'
     fields = base / 'fields.rs'
@@ -125,21 +280,32 @@ def prefs(ui):
                   'gen_studio_view: std::collections::BTreeMap::from([("progress".into(), true), ("bar".into(), true)]),', text)
     fields.write_text(text, encoding='utf-8')
     edit(fields, 'pub(super) struct PrefPages {', '''pub(super) struct PrefPages {
-    pub(super) gen_studio: photocraft_engine::genstudio::Settings,
-    #[serde(rename="__genstudioView")]
-    pub(super) gen_studio_view: std::collections::BTreeMap<String, bool>,''')
-    edit(fields, '            general: GeneralPage {', '''            gen_studio: prefs.gen_studio.clone(),
-            gen_studio_view: std::collections::BTreeMap::from([("progress".into(), true), ("bar".into(), true)]),
+    pub(super) gen_studio: GenGatePage,''')
+    if 'pub(super) struct GenGatePage' not in fields.read_text('utf-8'):
+        with fields.open('a', encoding='utf-8') as out:
+            out.write('''
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct GenGatePage {
+    #[serde(flatten)]
+    pub settings: photocraft_engine::genstudio::Settings,
+    #[serde(rename="uiView", default)]
+    pub view: std::collections::BTreeMap<String, bool>,
+}
+''')
+    edit(fields, '            general: GeneralPage {', '''            gen_studio: GenGatePage {
+                settings: prefs.gen_studio.clone(),
+                view: std::collections::BTreeMap::from([("progress".into(), true), ("bar".into(), true)]),
+            },
             general: GeneralPage {''')
     custom = base / 'custom_rows.rs'
     edit(custom, 'pub(super) struct PrefsCustom {', '''pub(super) struct PrefsCustom {
     gengate: crate::genstudio_ui::PreferencesFacts,''')
     edit(custom, '        PrefsCustom {', '        PrefsCustom {\n            gengate: crate::genstudio_ui::PreferencesFacts::of(app),')
     edit(custom, '    fn nested_open(&self) -> bool {', '''    fn apply(&mut self, saved: &PrefPages) -> Result<(),String> {
-        saved.gen_studio.validate()?;
+        saved.gen_studio.settings.validate()?;
         let mut current=self.gengate.current.clone();
-        current.segmentation=saved.gen_studio.segmentation.clone();
-        if self.gengate.busy && saved.gen_studio != current {
+        current.segmentation=saved.gen_studio.settings.segmentation.clone();
+        if self.gengate.busy && saved.gen_studio.settings != current {
             return Err("Wait for the current AI operation before changing engine settings".into());
         }
         Ok(())
@@ -149,13 +315,13 @@ def prefs(ui):
         if page == "genStudio" {
             let mut values = draft.to::<Value>().unwrap_or_default();
             let mut obj = values["genStudio"].as_object().cloned().unwrap_or_default();
-            let mut view = values["__genstudioView"].clone();
+            let mut view = obj.remove("uiView").unwrap_or(Value::Null);
             if let Some(action) = crate::genstudio_ui::preferences_fields(&mut self.gengate, ui, &mut obj, &mut view) {
                 ui.data_mut(|d| d.insert_temp(egui::Id::unique("gengate-prefs-action"),action));
             }
             ui.data_mut(|d| d.insert_temp(egui::Id::unique("gengate-prefs-advanced"),self.gengate.advanced_open));
+            obj.insert("uiView".into(), view);
             values["genStudio"] = Value::Object(obj);
-            values["__genstudioView"] = view;
             crate::genstudio_ui::strip_nulls(&mut values);
             if let Err(error)=draft.replace(&values) {ui.label(format!("Could not keep these settings: {error}"));}
         }''')
@@ -165,11 +331,15 @@ def prefs(ui):
         'pages.gen_studio_view = serde_json::from_value(crate::genstudio_ui::preferences_view(app)).unwrap_or_default();',
     )
     dialogs.write_text(text, encoding='utf-8')
-    edit(dialogs, 'let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();',
-         'let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).chain([PageInfo::new("genStudio", "GenGate Settings")]).collect();')
+    if 'fn preference_pages(' in text:
+        edit(dialogs, '    pages.sort_by_key(|page| SECTIONS.iter()',
+             '    pages.push(PageInfo::new("genStudio", "GenGate Settings"));\n    pages.sort_by_key(|page| SECTIONS.iter()')
+    else:
+        edit(dialogs, 'let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();',
+             'let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).chain([PageInfo::new("genStudio", "GenGate Settings")]).collect();')
     edit(dialogs, '.custom_page("cursors");', '.custom_page("cursors").custom_page("genStudio");')
     edit(dialogs, '    let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {', '''    let mut pages = PrefPages::of(app.session.prefs());
-    pages.gen_studio_view = serde_json::from_value(crate::genstudio_ui::preferences_view(app)).unwrap_or_default();
+    pages.gen_studio.view = serde_json::from_value(crate::genstudio_ui::preferences_view(app)).unwrap_or_default();
     let doc = match SettingsDocument::new(pages) {''')
     write_edits = 'fn write_edits(app: &mut PhotocraftApp, (values, resets): Edits) -> Result<Value, String> {'
     text = dialogs.read_text('utf-8')
@@ -180,7 +350,7 @@ def prefs(ui):
         dialogs.write_text(text[:start] + '\n' + text[end:], encoding='utf-8')
     edit(dialogs, write_edits, write_edits + '''
     let gen_studio_key = |key: &str| key == "genStudio" || key.starts_with("genStudio.");
-    let view_key = |key: &str| key == "__genstudioView" || key.starts_with("__genstudioView.");
+    let view_key = |key: &str| key == "genStudio.uiView" || key.starts_with("genStudio.uiView.");
     let mut edits = values.as_object().cloned().unwrap_or_default();
     if edits.keys().chain(resets.iter()).any(|key| gen_studio_key(key) || view_key(key)) {
         let mut current = serde_json::to_value(&app.session.prefs().gen_studio).map_err(|e| e.to_string())?;
@@ -209,7 +379,15 @@ def prefs(ui):
             let keys: Vec<_> = path.split('.').collect();
             if view_key(&path) {
                 view_changed = true;
-                set_gengate_path(&mut view, &keys[1..], value);
+                set_gengate_path(&mut view, &keys[2..], value);
+            } else if path == "genStudio" {
+                let mut value = value;
+                if let Some(embedded) = value.as_object_mut().and_then(|object| object.remove("uiView")) {
+                    view_changed = true;
+                    view = embedded;
+                }
+                studio_changed = true;
+                current = value;
             } else {
                 studio_changed = true;
                 set_gengate_path(&mut current, &keys[1..], value);
@@ -234,7 +412,7 @@ def prefs(ui):
     }''')
     edit(dialogs, 'let saved = (rev != shown_rev).then(|| (rev, PrefPages::of(app.session.prefs())));', '''let saved = (rev != shown_rev).then(|| {
         let mut pages=PrefPages::of(app.session.prefs());
-        pages.gen_studio_view=serde_json::from_value(crate::genstudio_ui::preferences_view(app)).unwrap_or_default();
+        pages.gen_studio.view=serde_json::from_value(crate::genstudio_ui::preferences_view(app)).unwrap_or_default();
         (rev,pages)
     });''')
     text = dialogs.read_text('utf-8')
@@ -250,6 +428,11 @@ def prefs(ui):
         if let Err(e)=result {crate::notices::error(app,e);}
     }''')
     text = dialogs.read_text('utf-8')
+    if 'clear_cloud_key_fields' not in text:
+        text, count = re.subn(r'(?m)^([ \t]*let gengate_ctx\s*=\s*app.ctx\(\).clone\(\);)\n',
+                              r'\1\n    if gengate_draft(app).is_none() { crate::genstudio_ui::clear_cloud_key_fields(&gengate_ctx); }\n', text)
+        if count != 1:
+            raise RuntimeError('Missing Preferences pass for clearing the unsaved key fields')
     if 'fn set_gengate_path(' in text:
         text=text[:text.index('fn set_gengate_path(')]
     text += '''
@@ -257,11 +440,14 @@ fn set_gengate_path(value:&mut Value, keys:&[&str], replacement:Value) {
     if let Some((first,rest))=keys.split_first() {set_gengate_path(&mut value[*first],rest,replacement);} else {*value=replacement;}
 }
 pub(crate) fn gengate_draft(app:&PhotocraftApp)->Option<Value> {
-    Some(app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().to::<Value>()?["genStudio"].clone())
+    let mut value=app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().to::<Value>()?["genStudio"].clone();
+    value.as_object_mut()?.remove("uiView");
+    Some(value)
 }
-pub(crate) fn set_gengate_draft(app:&mut PhotocraftApp,value:Value)->Result<(),String> {
+pub(crate) fn set_gengate_draft(app:&mut PhotocraftApp,mut value:Value)->Result<(),String> {
     let doc=app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|d|d.doc.as_mut()).ok_or("Preferences was closed")?;
     let mut values=doc.draft().to::<Value>().ok_or("Preferences draft is missing")?;
+    value["uiView"] = values["genStudio"]["uiView"].clone();
     values["genStudio"]=value;
     crate::genstudio_ui::strip_nulls(&mut values);
     doc.draft_mut().replace(&values).map_err(|e|e.to_string())
@@ -319,8 +505,8 @@ def updates(source, ui):
     shutil.copyfile(ROOT/'photocraft/gengate_updates_transport.rs',desktop/'gengate_updates_transport.rs')
     edit(desktop/'gengate_updates_transport.rs','const APP:', 'use craft::update as craft_update;\nconst APP:')
     edit(desktop/'main.rs','mod window_frame;','mod window_frame;\nmod gengate_updates_transport;')
-    edit(desktop/'main.rs','            app.open_suite(&cc.egui_ctx);',
-         '            app.session.gen_studio.updates.check=Some(gengate_updates_transport::service());\n            app.open_suite(&cc.egui_ctx);')
+    edit(desktop/'main.rs','            app.open_suite(&cc.egui_ctx',
+         '            app.session.gen_studio.updates.check=Some(gengate_updates_transport::service());\n            app.open_suite(&cc.egui_ctx')
     if 'gengate-photocraft-update' not in (ui/'updates_ui.rs').read_text('utf-8'):
         edit(ui/'updates_ui.rs','    // An update starts, and a ready one asks', '''    if let Some(updater)=app.updates_rt.updater.as_mut() {updater.tick(ctx);}
         if let Some(version)=app.updates_rt.updater.as_ref().and_then(|u| u.available().map(|release|release.tag.trim_start_matches('v').to_owned())) {

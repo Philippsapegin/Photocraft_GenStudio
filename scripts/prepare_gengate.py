@@ -46,7 +46,7 @@ def after(source):
                 seen.add(key)
             rows.append(row)
         path.write_text("\n".join(rows)+"\n",encoding="utf-8")
-    for crate in ("engine", "ui-egui"):
+    for crate in ("engine", "ui-egui", "ui-base"):
         for path in (source / "crates" / crate / "src").rglob("*.rs"):
             text = path.read_text(encoding="utf-8")
             new = text.replace("Gen Studio", "GenGate")

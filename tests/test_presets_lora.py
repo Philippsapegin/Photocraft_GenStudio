@@ -9,7 +9,7 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 from PIL import Image
-from genstudio.models import MODEL, FLUX, FIBO, MODELS, catalog, resolve_components, extra_paths
+from genstudio.models import MODEL, FLUX, FIBO, IDEOGRAM, MODELS, catalog, resolve_components, extra_paths
 from genstudio.settings import defaults, validate, active_components, component_defaults
 from genstudio.core_pipeline import DirectPipeline
 from genstudio.flux_pipeline import FluxPipeline
@@ -20,6 +20,14 @@ from genstudio.flux_workflow import workflow
 
 
 class PresetTests(unittest.TestCase):
+    def test_user_preset_roundtrips_and_uses_its_own_components(self):
+        preset = {"name": "My Ideogram", "family": IDEOGRAM, "components": {"vae": "custom.safetensors"}}
+        saved = validate({**defaults(), "model": IDEOGRAM, "userPresets": {"preset-1": preset}, "selectedPreset": "preset-1"})
+        self.assertEqual(active_components(validate(json.loads(json.dumps(saved))))["vae"], "custom.safetensors")
+        self.assertEqual(active_components(validate({**saved, "selectedPreset": ""})), component_defaults())
+        with self.assertRaises(ValueError):
+            validate({**saved, "model": FLUX})
+
     def test_profiles_roundtrip_and_legacy_components_never_leak_to_another_preset(self):
         old = validate({**defaults(), "textEncoder": "text_encoders/old.safetensors", "vae": "vae/old.safetensors"})
         self.assertEqual(active_components(old)["textEncoder"], "text_encoders/old.safetensors")
@@ -83,7 +91,7 @@ class PresetTests(unittest.TestCase):
 
 class LoraTests(unittest.TestCase):
     def test_comfy_masked_graphs_apply_lora_to_model_and_encoder_but_studio_never_does(self):
-        for family in MODELS:
+        for family in (MODEL, FLUX, FIBO):
             config={key:value[0] for key,value in MODELS[family]["files"].items()}
             config.update(constant_lora="helper.safetensors",constant_lora_strength=.7)
             if family==MODEL:

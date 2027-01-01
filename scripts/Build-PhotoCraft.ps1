@@ -1,5 +1,5 @@
 param([switch]$SkipClone, [switch]$SkipBuild, [string]$Python = '',
-      [ValidateSet('0.17.0','0.18.0','0.19.0','0.20.1','0.20.2','0.21.0','0.22.0','0.23.1','0.24.4')][string]$HostVersion = '0.24.4', [string]$TargetDir = '')
+      [ValidateSet('0.17.0','0.18.0','0.19.0','0.20.1','0.20.2','0.21.0','0.22.0','0.23.1','0.24.4','0.24.6','0.25.0')][string]$HostVersion = '0.25.0', [string]$TargetDir = '')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $sourceName = if ($HostVersion -eq '0.8.2') { 'photocraft-source' } else { 'photocraft-' + $HostVersion }
@@ -49,6 +49,9 @@ if (-not $SkipBuild) {
         $env:CARGO_PROFILE_RELEASE_LTO = 'false'
         $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '8'
         if ($TargetDir) { $env:CARGO_TARGET_DIR = $TargetDir }
+        # Preparing the pinned source adds local framework and connector crates to the graph.
+        cargo metadata --format-version 1 | Out-Null
+        if ($LASTEXITCODE) { throw 'Could not resolve the prepared PhotoCraft dependency graph.' }
         cargo build --release --locked -p photocraft -p photocraft-cli --features heif -j 2
         if ($LASTEXITCODE) { throw 'PhotoCraft build failed.' }
     } finally { Pop-Location }

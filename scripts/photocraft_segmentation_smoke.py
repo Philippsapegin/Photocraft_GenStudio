@@ -118,6 +118,8 @@ def main():
                 mcp.run("select.object",{"rect":[30,10,40,40],"aiSelect":True,"mode":"intersect"})
                 assert inspect()["selectionBounds"]==[40,20,20,20]
                 control("ui.set",{"tool":"ObjectSelection","objectAiSelect":True})
+                options = control("ui.inspect")["toolOptions"]
+                assert options["object_ai_select"] is True, "Object Selection did not apply the AI option"
                 before=inspect()["selectionBounds"]
                 control("ui.pointer",{"events":[{"kind":"down","x":15,"y":15},{"kind":"up","x":15,"y":15}]})
                 assert inspect()["selectionBounds"]==before

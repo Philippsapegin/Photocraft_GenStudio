@@ -73,6 +73,10 @@ class SourcePath(os.PathLike):
 
     def targets(self):
         relative = self.relative.as_posix()
+        if relative == 'crates/ui-egui/src/menu_catalog.rs':
+            shared = self.root / 'crates/ui-base/src/menu_catalog.rs'
+            if shared.is_file():
+                return [shared]
         split_engine = (self.root / 'crates/engine-core/src/lib.rs').is_file()
         if split_engine and relative == 'crates/ui-egui/src/canvas.rs':
             return [self.root / relative, self.root / 'crates/ui-egui/src/canvas/document_display.rs']

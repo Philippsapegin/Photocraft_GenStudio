@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 
-VERSION = "0.10.3"
+VERSION = "0.10.5"
 REPOSITORY = "https://github.com/Philippsapegin/Photocraft_GenStudio"
 
 

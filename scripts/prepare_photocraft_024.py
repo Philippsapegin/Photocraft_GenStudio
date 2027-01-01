@@ -33,6 +33,8 @@ def after(source):
     core = source / 'crates/engine-core/src'
     if not core.is_dir():
         return
+    from prepare_cloud_connectors import prepare as prepare_cloud
+    prepare_cloud(source)
     paint = source / 'crates/engine-paint/src'
     # The transport is shared by core's selection fill and paint's brush fill.
     path = core / 'lib.rs'
@@ -156,7 +158,10 @@ impl crate::genstudio_queue::RemoveRequest for AiRequest {
     # Paint now consumes codecs directly rather than through the old monolith.
     manifest = paint.parent / 'Cargo.toml'
     text = manifest.read_text('utf-8')
-    if 'photocraft-codecs =' not in text:
+    # In 0.25 the upstream entry is only a dev-dependency. Remove Brush
+    # encodes both the source and mask in release builds too.
+    import tomllib
+    if 'photocraft-codecs' not in tomllib.loads(text)['dependencies']:
         text = text.replace('[dependencies]', '[dependencies]\nphotocraft-codecs = { workspace = true }')
     manifest.write_text(text, encoding='utf-8')
     from prepare_photocraft_024_ui import prepare as prepare_ui

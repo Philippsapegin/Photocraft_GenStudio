@@ -1,8 +1,8 @@
 # ComfyUI and ComfyUI Gate
 
-GenGate has three engines. **Direct** uses the managed GenGate runtime. **ComfyUI** runs the same built-in presets through an installed ComfyUI Python and model library, without starting its server, browser or custom nodes. **ComfyUI Gate** connects user workflows through the ComfyUI server and IN/OUT bridge.
+**Direct** uses the managed GenGate runtime. **ComfyUI** runs the same built-in presets through an installed ComfyUI Python and model library, without starting its server, browser or custom nodes. **ComfyUI Gate** connects user workflows through the ComfyUI server and IN/OUT bridge.
 
-The Engine at the top of Preferences supplies the default. In Advanced, Ai Fill, AI Remove Brush and GenGate Studio each have an engine selector: **Default** follows that choice; an explicit engine overrides it for that tool. Engines have independent workers, so changing a tool's route does not silently switch the others.
+Open **Preferences → GenGate Settings → Tools** to choose an engine for GenGate Studio, Ai Fill and AI Remove Brush independently. Set your server address, ComfyUI folder, Python executable and model folder in **Main Settings**.
 
 Preset and component settings appear when at least one tool uses Direct or ComfyUI. Gate owns all model loaders and sampling: Preferences does not override those values. Studio still supplies dimensions, batch, prompt texts, references and LoRA Explorer selections through IN.
 
@@ -14,7 +14,7 @@ The native tools use the same mask/context preparation and preset sampling recip
 
 ## Setup
 
-1. Choose **ComfyUI Gate** in **Preferences > GenGate Settings**, and configure its local address, folder and Python.
+1. Configure the local server in **Main Settings** and choose **ComfyUI Gate** for the tool you want to connect.
 2. Use **Install / Update nodes**, restart ComfyUI, then refresh its browser tab. The installed package includes the IN/OUT nodes and a small frontend extension.
 3. Build the graph with **GenGate IN** and **GenGate OUT**. Connect only the PhotoCraft values it uses.
 
@@ -22,7 +22,7 @@ LanPaint is optional; install it if your chosen graph uses it. Setup keeps exist
 
 ## Studio: Active or File
 
-Studio's **Active workflow in ComfyUI** field opens the configured local ComfyUI address. Every Generate requests a fresh API snapshot of the workflow currently open in ComfyUI, including unsaved widgets and connections. In Preferences > Advanced, the Studio workflow source is **Active** or **File**. Active uses this browser exchange. File reads the selected API workflow JSON anew for each generation, without requiring an active browser tab.
+In **Preferences → GenGate Settings → Tools**, set the Studio workflow source to **Active** or **File**. In Active mode, Studio's **Active workflow in ComfyUI** field opens the configured local ComfyUI address. Each time you click Generate, Studio requests a fresh API snapshot of the open graph, including unsaved widgets and connections. File mode reads the selected API workflow JSON for each generation without requiring an active browser tab.
 
 The frontend serializes the active workflow with ComfyUI's `app.graphToPrompt()` API. A request-scoped websocket message and local HTTP reply deliver that snapshot to the host. If several browser tabs respond, the most recently used tab wins. If no frontend responds or serialization fails, generation reports an error; an old file or cached graph is not substituted. Keep the browser tab open, and refresh it after updating the extension.
 
@@ -30,7 +30,7 @@ The snapshot's SHA-256 is stored with results. Restoring a generated workflow la
 
 ## Ai Fill and Remove Brush: separate files
 
-**Preferences > GenGate Settings > Advanced** has **Ai Fill**, **AI Remove Brush** and **GenGate Studio** rows. Workflow controls appear only for rows whose effective engine is ComfyUI Gate. Export each graph with ComfyUI **Export (API)** and choose its JSON file. The file is read anew for a request; ordinary canvas JSON needs an API export first.
+In **Preferences → GenGate Settings → Tools**, workflow controls appear only for tools set to ComfyUI Gate. Export each graph with ComfyUI **Export (API)** and choose its JSON file. GenGate reads the file again for each request.
 
 These graphs receive the tool's prepared context image, inpainting mask and editing instruction through IN. They must return exactly one image at the requested context dimensions. PhotoCraft keeps the original document coordinates and restricts the imported edit with its editable mask. Studio graphs can instead return different sizes or batches.
 

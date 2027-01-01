@@ -6,6 +6,10 @@ use serde_json::{Value, json};
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct State {
+    #[serde(skip)]
+    pub crop_expand: bool,
+    #[serde(skip)]
+    pub crop_prompt: String,
     pub updates_open: bool,
     #[serde(skip)]
     pub updates_startup_checked: bool,
@@ -218,6 +222,19 @@ pub(crate) fn floating_title(ui: &egui::Ui, text: &str) -> egui::text::LayoutJob
     title
 }
 
+pub(crate) fn palette_frame(ctx: &egui::Context, native: bool, collapsed: bool) -> egui::Frame {
+    let style = ctx.global_style();
+    let mut frame = egui::Frame::window(&style).inner_margin(egui::Margin::symmetric(8, 4));
+    if native && cfg!(target_os = "windows") {
+        // The OS region cuts out the corners. Fill all pixels inside it, including
+        // those that would otherwise belong to the egui window shadow.
+        frame = frame.stroke(egui::Stroke::NONE).corner_radius(egui::CornerRadius::ZERO)
+            .shadow(egui::Shadow::NONE);
+        if collapsed { frame = frame.fill(style.visuals.widgets.open.weak_bg_fill); }
+    }
+    frame
+}
+
 /// Absolute pointer offset keeps custom title-strip dragging smooth.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FloatingPosition {
@@ -328,7 +345,8 @@ pub(crate) fn show_in_viewport(app: &mut PhotocraftApp, ctx: &egui::Context, nat
     }
     if app.ui.gen_studio.open {
         let settings=&app.session.prefs().gen_studio;
-        let model = if settings.workflow_mode() && settings.studio_workflow_source == "active" {"Active ComfyUI workflow".to_owned()} else if settings.workflow_mode(){std::path::Path::new(&settings.studio_workflow).file_stem().and_then(|v|v.to_str()).unwrap_or("ComfyUI workflow").to_owned()}
+        let model = if let Some(provider)=settings.studio_cloud { settings.cloud_model(provider).to_owned() }
+            else if settings.workflow_mode() && settings.studio_workflow_source == "active" {"Active ComfyUI workflow".to_owned()} else if settings.workflow_mode(){std::path::Path::new(&settings.studio_workflow).file_stem().and_then(|v|v.to_str()).unwrap_or("ComfyUI workflow").to_owned()}
             else{photocraft_engine::genstudio::model_spec(&settings.model).map_or("Choose model",|m|m.label).to_owned()};
         let caption = format!("GenGate | {model}");
         // The custom header owns collapse; migrate the old invisible native body.
@@ -348,7 +366,7 @@ pub(crate) fn show_in_viewport(app: &mut PhotocraftApp, ctx: &egui::Context, nat
         if !down {
             app.ui.gen_studio.drag_offset = None;
         }
-        let palette_frame=egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::symmetric(8,4));
+        let palette_frame = palette_frame(ctx, native, collapsed);
         let mut window = egui::Window::new(&caption)
             .title_bar(false)
             .movable(false)
@@ -432,7 +450,7 @@ pub(crate) fn show_in_viewport(app: &mut PhotocraftApp, ctx: &egui::Context, nat
             crate::notices::error(app, e);
         }
     }
-    if !native || !app.ui.gen_studio.collapsed {crate::genstudio_lora_ui::show(app,ctx);}
+    if !native || !app.ui.gen_studio.collapsed {crate::genstudio_lora_ui::show(app,ctx,native);}
 }
 
 fn component(ui: &mut egui::Ui, label: &str, value: &mut String, catalog: &Value, key: &str, default: &str, strength: Option<(&mut f64,&mut Option<u32>)>) -> bool {
@@ -482,15 +500,32 @@ fn component(ui: &mut egui::Ui, label: &str, value: &mut String, catalog: &Value
 fn engine_label(engine: Engine) -> &'static str {
     match engine { Engine::Direct => "Direct", Engine::ComfyPython => "ComfyUI", Engine::ComfyGate => "ComfyUI Gate" }
 }
-fn tool_row(ui: &mut egui::Ui, label: &str, id: &str, engine: &mut Option<Engine>, default: Engine, path: &mut String, source: Option<&mut String>) -> bool {
+fn engine_help(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Direct => "The built-in engine runs GenGate presets locally.",
+        Engine::ComfyPython => "Run GenGate presets through your ComfyUI Python without starting a server.",
+        Engine::ComfyGate => "In Active mode, Studio uses the workflow currently open in ComfyUI on every run. File mode uses the chosen workflow file. Set models and sampling in ComfyUI.",
+    }
+}
+fn engine_tooltip(row: &egui::Response, help: &str) {
+    row.describe_for_accessibility(help);
+    if row.hovered() {
+        egui::Tooltip::for_widget(row).show(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.label(help);
+        });
+    }
+}
+fn tool_row(ui: &mut egui::Ui, label: &str, id: &str, engine: &mut Option<Engine>, default: Engine, path: &mut String, source: Option<&mut String>, mut cloud: Option<&mut Option<photocraft_engine::genstudio::CloudProvider>>) -> bool {
     let mut browse = false;
     let caption = ui.label(label);
     ui.horizontal(|ui| {
         let effective = engine.unwrap_or(default);
+        let provider = cloud.as_deref().copied().flatten();
         let workflow_width = 410.0;
         ui.allocate_ui_with_layout(egui::vec2(workflow_width, 26.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_width(workflow_width);
-            if effective == Engine::ComfyGate {
+            if provider.is_none() && effective == Engine::ComfyGate {
                 let mut file = true;
                 if let Some(source) = source {
                     egui::ComboBox::from_id_salt((id,"source")).width(64.0).selected_text(if source == "file" { "File" } else { "Active" }).show_ui(ui, |ui| {
@@ -507,68 +542,159 @@ fn tool_row(ui: &mut egui::Ui, label: &str, id: &str, engine: &mut Option<Engine
             }
         });
         egui::ComboBox::from_id_salt(("genstudio-tool-engine",id)).width(150.0)
-            .selected_text(engine.map_or("Default", engine_label))
+            .selected_text(provider.map_or(engine_label(effective), |provider| provider.label()))
             .show_ui(ui, |ui| {
-                ui.selectable_value(engine, None, format!("Default \u{00b7} {}",engine_label(default)));
-                for e in [Engine::Direct,Engine::ComfyPython,Engine::ComfyGate] { ui.selectable_value(engine, Some(e), engine_label(e)); }
+                for e in [Engine::Direct,Engine::ComfyPython,Engine::ComfyGate] {
+                    let row = ui.selectable_label(provider.is_none() && effective == e, engine_label(e));
+                    engine_tooltip(&row, engine_help(e));
+                    if row.clicked() {
+                        *engine = Some(e);
+                        if let Some(cloud) = cloud.as_deref_mut() { *cloud = None; }
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(cloud) = cloud {
+                    use photocraft_engine::genstudio::CloudProvider;
+                    for item in [CloudProvider::GptImage, CloudProvider::Google] {
+                        let row = ui.selectable_value(cloud, Some(item), item.label());
+                        engine_tooltip(&row, "Generate or edit through the cloud using your API key.");
+                    }
+                }
             }).response.labelled_by(caption.id);
     });
     ui.end_row();
     browse
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cloud_connection(ui: &mut egui::Ui, provider: photocraft_engine::genstudio::CloudProvider, model: &mut String) {
+    use std::sync::{Arc, Mutex};
+    type Outcome = Arc<Mutex<Option<Result<(), String>>>>;
+    let id = egui::Id::new(("gengate-cloud-credential", provider.label()));
+    let mut field = ui.data_mut(|d| d.remove_temp::<String>(id).unwrap_or_default());
+    let pending = ui.data(|d| d.get_temp::<Outcome>(id.with("pending")));
+    if let Some(done) = pending.as_ref().and_then(|job|job.lock().ok()?.take()) {
+        ui.data_mut(|d| {
+            d.remove::<Outcome>(id.with("pending"));
+            d.insert_temp(id.with("message"),done.err().unwrap_or_default());
+            d.remove::<bool>(id.with("connected"));
+        });
+    }
+    let connected = ui.data(|d|d.get_temp::<bool>(id.with("connected"))).unwrap_or_else(|| {
+        let connected = photocraft_engine::genstudio_cloud::has_key(provider);
+        ui.data_mut(|d|d.insert_temp(id.with("connected"),connected));
+        connected
+    });
+    let caption = ui.label(provider.label());
+    ui.horizontal(|ui| {
+        ui.colored_label(if connected {egui::Color32::from_rgb(70, 180, 110)} else {ui.visuals().weak_text_color()}, "●")
+            .on_hover_text(if connected {"API key verified"} else {"Disconnected"});
+        ui.add(egui::TextEdit::singleline(&mut field).password(true).char_limit(4096).desired_width(140.0).hint_text("API key")).labelled_by(caption.id);
+        ui.add(egui::TextEdit::singleline(model).desired_width(150.0).char_limit(100).hint_text(provider.default_model())).on_hover_text("Image model ID");
+        let connect = ui.add_enabled(pending.is_none() && !field.trim().is_empty(), egui::Button::new("Connect")).clicked();
+        let disconnect = ui.add_enabled(pending.is_none() && connected,egui::Button::new("Disconnect")).clicked();
+        if connect || disconnect {
+            let key = connect.then(||std::mem::take(&mut field));
+            let result: Outcome = Arc::default();
+            ui.data_mut(|d|d.insert_temp(id.with("pending"),Arc::clone(&result)));
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let response=photocraft_engine::genstudio_cloud::configure(provider,key);
+                if let Ok(mut done)=result.lock() {*done=Some(response);}
+                ctx.request_repaint();
+            });
+        }
+        if pending.is_some() {ui.spinner();}
+        if let Some(message)=ui.data(|d|d.get_temp::<String>(id.with("message"))).filter(|m|!m.is_empty()) {ui.small(message);}
+    });
+    ui.data_mut(|d|d.insert_temp(id,field));
+    ui.end_row();
+}
+
+pub(crate) fn clear_cloud_key_fields(ctx: &egui::Context) {
+    use photocraft_engine::genstudio::CloudProvider;
+    ctx.data_mut(|d| {
+        for provider in [CloudProvider::GptImage, CloudProvider::Google] {
+            d.remove::<String>(egui::Id::new(("gengate-cloud-credential", provider.label())));
+        }
+    });
+}
 fn settings(facts: &mut PreferencesFacts, ui: &mut egui::Ui, draft: &mut Settings, state: &Value, busy: bool, view: &mut Value) -> Option<(&'static str, Value)> {
     let mut action = None;
     ui.add_enabled_ui(!busy, |ui| {
-        ui.horizontal(|ui| {
-            let caption = ui.strong("Engine");
-            egui::ComboBox::from_id_salt("genstudio-engine").width(410.0).selected_text(engine_label(draft.engine)).show_ui(ui, |ui| {
-                for engine in [Engine::Direct,Engine::ComfyPython,Engine::ComfyGate] { ui.selectable_value(&mut draft.engine,engine,engine_label(engine)); }
-            }).response.labelled_by(caption.id);
+        let gate = draft.uses_engine(Engine::ComfyGate);
+        egui::CollapsingHeader::new("Main Settings").default_open(true).show(ui, |ui| {
+            egui::Grid::new("genstudio-connection").num_columns(2).spacing([16.0,8.0]).show(ui, |ui| {
+                text(ui,"Server address",&mut draft.comfy_url);
+                text(ui,"ComfyUI folder",&mut draft.comfy_dir);
+                text(ui,"ComfyUI Python",&mut draft.comfy_python);
+                if draft.uses_engine(Engine::Direct) {text(ui,"Direct Python",&mut draft.direct_python);}
+                text(ui,"Runtime folder",&mut draft.runtime_root);
+                let caption = ui.label("Models folder");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut draft.models_dir).desired_width(330.0)).labelled_by(caption.id);
+                    if ui.button("Browse\u{2026}").clicked() { action = Some(("genstudio.models.browse",json!({}))); }
+                });
+                ui.end_row();
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    use photocraft_engine::genstudio::CloudProvider;
+                    cloud_connection(ui, CloudProvider::GptImage, &mut draft.gpt_image_model);
+                    cloud_connection(ui, CloudProvider::Google, &mut draft.google_image_model);
+                }
+            });
+            if gate {
+                let current = &facts.current;
+                let applied = !draft.comfy_dir.trim().is_empty() && draft.comfy_dir == current.comfy_dir && draft.runtime_root == current.runtime_root;
+                if ui.add_enabled(applied,egui::Button::new("Install / Update nodes")).on_hover_text("Install GenGate IN / OUT into this ComfyUI. Apply connection changes first; restart a running ComfyUI afterwards.").clicked() {action=Some(("genstudio.comfy.install",json!({})));}
+            }
         });
-        ui.label(match draft.engine {
-            Engine::Direct => "The built-in engine for a simple start. GenGate manages the runtime and runs its ready-to-use presets locally.",
-            Engine::ComfyPython => "Run GenGate presets with your installed ComfyUI Python and model library. No ComfyUI server, browser or workflow setup is needed.",
-            Engine::ComfyGate => "Connect your own ComfyUI workflows to GenGate tools. Configure models and sampling in ComfyUI; Studio sends prompts, images and other IN values.",
+        ui.strong("Tools");
+        egui::Grid::new("genstudio-tool-workflows").num_columns(2).spacing([12.0,8.0]).show(ui, |ui| {
+            let default = draft.engine;
+            if tool_row(ui,"GenGate Studio","studioWorkflow",&mut draft.studio_engine,default,&mut draft.studio_workflow,Some(&mut draft.studio_workflow_source),Some(&mut draft.studio_cloud)) {
+                action=Some(("genstudio.component.browse",json!({"component":"studioWorkflow"})));
+            }
+            for (label,id,engine,path) in [("Ai Fill","fillWorkflow",&mut draft.fill_engine,&mut draft.fill_workflow),("AI Remove Brush","removeWorkflow",&mut draft.remove_engine,&mut draft.remove_workflow)] {
+                if tool_row(ui,label,id,engine,default,path,None,None) {action=Some(("genstudio.component.browse",json!({"component":id})));}
+            }
         });
-        ui.separator();
         egui::Grid::new("genstudio-model-engine").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
             if draft.uses_presets() {
                 let caption = ui.label("Preset");
+                let selected = draft.user_presets.get(&draft.selected_preset).map(|p|p.name.as_str())
+                    .or_else(||photocraft_engine::genstudio::model_spec(&draft.model).map(|m|m.label)).unwrap_or("Choose preset");
                 egui::ComboBox::from_id_salt("genstudio-model").width(410.0)
-                    .selected_text(photocraft_engine::genstudio::model_spec(&draft.model).map_or("Choose preset", |m| m.label)).show_ui(ui, |ui| {
-                        for model in photocraft_engine::genstudio::MODELS { ui.selectable_value(&mut draft.model,model.id.into(),model.label); }
+                    .selected_text(selected.to_owned()).show_ui(ui, |ui| {
+                        for model in photocraft_engine::genstudio::MODELS {
+                            if ui.selectable_label(draft.selected_preset.is_empty() && draft.model==model.id,model.label).clicked() {
+                                draft.model=model.id.into();draft.selected_preset.clear();
+                            }
+                        }
+                        for (id, preset) in &draft.user_presets {
+                            if ui.selectable_label(draft.selected_preset==*id,&preset.name).clicked() {
+                                draft.model=preset.family.clone();draft.selected_preset=id.clone();
+                            }
+                        }
                     }).response.labelled_by(caption.id);
                 ui.end_row();
                 draft.components_mut();
             }
-            let caption = ui.label("Automatic start");
-            let policy = draft.startup_mut();
-            egui::ComboBox::from_id_salt("genstudio-startup").width(410.0).selected_text(match policy {
-                Startup::Off => "Off", Startup::AppStart => "When PhotoCraft starts", Startup::FirstRequest => "On first AI request",
-            }).show_ui(ui, |ui| {
-                ui.selectable_value(policy,Startup::Off,"Off");
-                ui.selectable_value(policy,Startup::AppStart,"When PhotoCraft starts");
-                ui.selectable_value(policy,Startup::FirstRequest,"On first AI request");
-            }).response.labelled_by(caption.id);
-            ui.end_row();
-            let caption = ui.label("Models folder");
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut draft.models_dir).desired_width(330.0)).labelled_by(caption.id);
-                if ui.button("Browse\u{2026}").clicked() { action = Some(("genstudio.models.browse",json!({}))); }
-            });
-            ui.end_row();
+            for engine in [Engine::Direct, Engine::ComfyPython, Engine::ComfyGate] {
+                if !draft.uses_engine(engine) { continue; }
+                let caption = ui.label(format!("{} automatic start", engine_label(engine)));
+                let policy = draft.startup_mut_for(engine);
+                egui::ComboBox::from_id_salt(("genstudio-startup", engine_label(engine))).width(410.0).selected_text(match policy {
+                    Startup::Off => "Off", Startup::AppStart => "When PhotoCraft starts", Startup::FirstRequest => "On first AI request",
+                }).show_ui(ui, |ui| {
+                    ui.selectable_value(policy,Startup::Off,"Off");
+                    ui.selectable_value(policy,Startup::AppStart,"When PhotoCraft starts");
+                    ui.selectable_value(policy,Startup::FirstRequest,"On first AI request");
+                }).response.labelled_by(caption.id);
+                ui.end_row();
+            }
         });
         let response = egui::CollapsingHeader::new("Advanced").id_salt("genstudio-advanced-section").open(Some(facts.advanced_open)).show(ui, |ui| {
-            egui::Grid::new("genstudio-tool-workflows").num_columns(2).spacing([12.0,8.0]).show(ui, |ui| {
-                let default = draft.engine;
-                for (label,id,engine,path) in [("Ai Fill","fillWorkflow",&mut draft.fill_engine,&mut draft.fill_workflow),("AI Remove Brush","removeWorkflow",&mut draft.remove_engine,&mut draft.remove_workflow)] {
-                    if tool_row(ui,label,id,engine,default,path,None) {action=Some(("genstudio.component.browse",json!({"component":id})));}
-                }
-                if tool_row(ui,"GenGate Studio","studioWorkflow",&mut draft.studio_engine,default,&mut draft.studio_workflow,Some(&mut draft.studio_workflow_source)) {
-                    action=Some(("genstudio.component.browse",json!({"component":"studioWorkflow"})));
-                }
-            });
-            ui.add_space(8.0);
             if draft.uses_presets() {
                 let catalog = &state["models"];
                 let flux = draft.model == "flux-3-image-klein";
@@ -582,25 +708,24 @@ fn settings(facts: &mut PreferencesFacts, ui: &mut egui::Ui, draft: &mut Setting
                     if component(ui,"Constant LoRA",&mut parts.constant_lora,&Value::Null,"constantLora","",Some((&mut parts.constant_lora_strength,&mut parts.constant_lora_steps))) {action=Some(("genstudio.component.browse",json!({"component":"constantLora"})));}
                 });
                 ui.small("Preset components apply to Direct and ComfyUI. Constant LoRA applies to Ai Fill and Remove Brush on those engines.");
+                let id = egui::Id::new("gengate-new-preset-name");
+                let mut name = ui.data_mut(|d|d.remove_temp::<String>(id).unwrap_or_default());
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut name).hint_text("Preset name").desired_width(160.0).char_limit(96));
+                    if ui.add_enabled(!name.trim().is_empty(),egui::Button::new("Save as Preset")).clicked() {
+                        let error=draft.save_preset(&name).err().unwrap_or_default();
+                        if error.is_empty() {name.clear();}
+                        ui.data_mut(|d|d.insert_temp(id.with("error"),error));
+                    }
+                    if !draft.selected_preset.is_empty() && ui.button("Delete Preset").clicked() {
+                        draft.user_presets.remove(&std::mem::take(&mut draft.selected_preset));
+                    }
+                });
+                if let Some(error)=ui.data(|d|d.get_temp::<String>(id.with("error"))).filter(|v|!v.is_empty()) {ui.small(error);}
+                ui.data_mut(|d|d.insert_temp(id,name));
                 if catalog["pending"] == true {ui.small("Finding model components?");}
                 if let Some(message) = catalog["message"].as_str() {ui.small(message);}
                 ui.add_space(8.0);
-            }
-            let gate = draft.uses_engine(Engine::ComfyGate) || draft.engine == Engine::ComfyGate;
-            let comfy = gate || draft.uses_engine(Engine::ComfyPython) || draft.engine == Engine::ComfyPython;
-            egui::Grid::new("genstudio-connection").num_columns(2).spacing([16.0,8.0]).show(ui, |ui| {
-                if gate {text(ui,"Server address",&mut draft.comfy_url);}
-                if comfy {text(ui,"ComfyUI folder",&mut draft.comfy_dir);text(ui,"ComfyUI Python",&mut draft.comfy_python);}
-                if draft.uses_engine(Engine::Direct) || draft.engine == Engine::Direct {text(ui,"Direct Python",&mut draft.direct_python);}
-                text(ui,"Runtime folder",&mut draft.runtime_root);
-            });
-            if gate {
-                ui.horizontal(|ui| {
-                    let current = &facts.current;
-                    let applied = !draft.comfy_dir.trim().is_empty() && draft.comfy_dir == current.comfy_dir && draft.runtime_root == current.runtime_root;
-                    if ui.add_enabled(applied,egui::Button::new("Install / Update nodes")).on_hover_text("Install GenGate IN / OUT into this ComfyUI. Apply connection changes first; restart a running ComfyUI afterwards.").clicked() {action=Some(("genstudio.comfy.install",json!({})));}
-                    ui.small("GenGate IN / OUT for Gate workflows");
-                });
             }
         });
         if response.header_response.clicked() {facts.advanced_open = !facts.advanced_open;}
@@ -677,6 +802,9 @@ pub fn preferences_fields(facts: &mut PreferencesFacts, ui: &mut egui::Ui, obj: 
     }).inner;
     if check_updates { return Some(("gengate.update.check",json!({}))); }
     let mut draft = serde_json::from_value::<Settings>(Value::Object(obj.clone())).unwrap_or_else(|_| facts.current.clone());
+    draft.studio_engine.get_or_insert(draft.engine);
+    draft.fill_engine.get_or_insert(draft.engine);
+    draft.remove_engine.get_or_insert(draft.engine);
     draft.components_mut();
     let state = facts.state.clone();
     let busy = facts.busy;
@@ -946,7 +1074,7 @@ mod tests {
         {
             let draft = h.state_mut().ui.dialog_mut(id).unwrap();
             draft.fields["values"]["genStudio"]["modelsDir"] = json!("D:/A different models folder");
-            draft.fields.insert("__genstudioView".into(), json!({"progress":false,"bar":false}));
+            draft.fields.insert("genStudio.uiView".into(), json!({"progress":false,"bar":false}));
         }
         assert_eq!(h.state().session.prefs().gen_studio, before);
         assert!(!h.state().ui.gen_studio.hide_ai_bar);

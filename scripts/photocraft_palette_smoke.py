@@ -29,6 +29,95 @@ class Host(SyntheticHost):
         return Image.new("RGBA", (width, height), (35, 80, 135, 255))
 
 
+def native_palette_checks(pid, studio_window, until, *, collapsed):
+    import ctypes
+    from ctypes import wintypes as win
+
+    user, gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    callback = ctypes.WINFUNCTYPE(win.BOOL, win.HWND, win.LPARAM)
+    user.EnumWindows.argtypes = [callback, win.LPARAM]
+    user.GetWindowThreadProcessId.argtypes = [win.HWND, ctypes.POINTER(win.DWORD)]
+    user.GetWindowTextW.argtypes = [win.HWND, win.LPWSTR, ctypes.c_int]
+    user.IsWindowVisible.argtypes = [win.HWND]
+    user.GetWindow.argtypes = [win.HWND, win.UINT]
+    user.GetWindow.restype = win.HWND
+    user.GetWindowRect.argtypes = [win.HWND, ctypes.POINTER(win.RECT)]
+    user.ClientToScreen.argtypes = [win.HWND, ctypes.POINTER(win.POINT)]
+    user.GetWindowRgn.argtypes = [win.HWND, win.HRGN]
+    user.SetWindowPos.argtypes = [win.HWND, win.HWND, ctypes.c_int, ctypes.c_int,
+                                  ctypes.c_int, ctypes.c_int, win.UINT]
+    gdi.CreateRectRgn.restype = win.HRGN
+    gdi.GetRgnBox.argtypes = [win.HRGN, ctypes.POINTER(win.RECT)]
+    gdi.PtInRegion.argtypes = [win.HRGN, ctypes.c_int, ctypes.c_int]
+    gdi.DeleteObject.argtypes = [win.HGDIOBJ]
+
+    def windows():
+        found = {}
+
+        @callback
+        def capture(hwnd, _):
+            owner_pid = win.DWORD()
+            user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner_pid))
+            if owner_pid.value == pid and user.IsWindowVisible(hwnd):
+                title = ctypes.create_unicode_buffer(256)
+                user.GetWindowTextW(hwnd, title, len(title))
+                found[title.value] = hwnd
+            return True
+
+        user.EnumWindows(capture, 0)
+        return found
+
+    def bounds(hwnd):
+        rectangle = win.RECT()
+        assert user.GetWindowRect(hwnd, ctypes.byref(rectangle))
+        return rectangle
+
+    studio = until(lambda: windows().get(studio_window))
+    def check_frame(hwnd, title):
+        region = gdi.CreateRectRgn(0, 0, 0, 0)
+        try:
+            assert region
+            # A real rounded region is COMPLEXREGION. During resize Windows
+            # can still report the old region or an empty surface.
+            rect = win.RECT()
+            def fitted_frame():
+                if user.GetWindowRgn(hwnd, region) != 3 or gdi.GetRgnBox(region, ctypes.byref(rect)) != 3:
+                    return None
+                frame = bounds(hwnd)
+                if (rect.left, rect.top, rect.right, rect.bottom) == (0, 0, frame.right-frame.left, frame.bottom-frame.top):
+                    return frame
+                return None
+            try:
+                frame = until(fitted_frame, 5)
+            except TimeoutError as error:
+                kind = user.GetWindowRgn(hwnd, region)
+                gdi.GetRgnBox(region, ctypes.byref(rect))
+                frame = bounds(hwnd)
+                raise AssertionError(f"{title} region type {kind}, region {rect.right}x{rect.bottom}, "
+                                     f"window {frame.right-frame.left}x{frame.bottom-frame.top}") from error
+            origin = win.POINT()
+            assert user.ClientToScreen(hwnd, ctypes.byref(origin))
+            assert (origin.x, origin.y) == (frame.left, frame.top), (title, "non-client border")
+            assert (rect.right, rect.bottom) == (frame.right-frame.left, frame.bottom-frame.top), title
+            for x in (0, rect.right - 1):
+                for y in (0, rect.bottom - 1):
+                    assert not gdi.PtInRegion(region, x, y), (title, x, y)
+            assert gdi.PtInRegion(region, (rect.right + rect.left) // 2, (rect.bottom + rect.top) // 2)
+        finally:
+            gdi.DeleteObject(region)
+
+    check_frame(studio, studio_window)
+    if not collapsed:
+        for title in ("LoRAs", "LoRA Settings"):
+            child = until(lambda: windows().get(title), 5)
+            check_frame(child, title)
+            assert user.GetWindow(child, 4) == studio  # GW_OWNER
+            # Move the owned window so its title is outside Studio.
+            outside = max(0, bounds(studio).left - 200)
+            assert user.SetWindowPos(child, None, outside, 60, 0, 0, 0x0015)
+            until(lambda: bounds(child).left < bounds(studio).left, 5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
@@ -42,6 +131,11 @@ def main():
         sys.stdout = sys.stderr = (folder / "preview.log").open("w", encoding="utf-8", buffering=1)
     (folder / "loras/styles").mkdir(parents=True)
     (folder / "loras/styles/fixture.safetensors").write_bytes(b"discovery fixture; never a checkpoint")
+    if args.aux_probe:
+        (folder / "loras/empty").mkdir()
+        (folder / "loras/many").mkdir()
+        for n in range(36):
+            (folder / f"loras/many/{n:02}.safetensors").write_bytes(b"discovery fixture")
     settings = {**defaults(), "engine": "direct", "model": "qwen-image-2.1-turbo", "modelsDir": str(folder),
                 "runtimeRoot": str(ROOT), "directStartup": "off", "comfyStartup": "off"}
     host = Host(settings)
@@ -172,6 +266,9 @@ def main():
             until(lambda: studio()["window"]["collapsed"])
             report["collapsed_capture_size"] = shot("palette-collapsed.png")
             assert report["collapsed_capture_size"][1] < 80
+            if os.name == "nt" and args.aux_probe:
+                native_palette_checks(process.pid, "GenGate Studio", until, collapsed=True)
+                report["collapsed_window_clips_corners"] = True
             header = studio()["window"]["headerRect"]
             inputs({"kind": "click", "x": header[0] + 17, "y": header[1] + header[3] / 2})
             until(lambda: not studio()["window"]["collapsed"])
@@ -179,6 +276,31 @@ def main():
             assert report["expanded_capture_size"] == [1000, 700]
             click(studio()["controls"]["loras"])
             until(lambda: studio().get("loras", {}).get("open"))
+            if os.name == "nt" and args.aux_probe:
+                heights = []
+                for name in ("styles", "many", "empty", "styles"):
+                    menu("genstudio.loras.configure", {"folder": name})
+                    def measured():
+                        panel = studio()["loras"].get("browser", {})
+                        if panel.get("folder") != name or panel.get("loading", True):
+                            return None
+                        height = panel["window"]["rect"][3]
+                        rows = len(panel["rows"])
+                        if name == "many":
+                            return height if 350 <= height <= 652 and 1 < rows < 36 else None
+                        if name == "styles" and rows == 1:
+                            # The gear can use a taller fallback font. Its
+                            # bottom must fit above the frame's inner margin.
+                            _, top, _, size = panel["rows"][0]["settingsRect"]
+                            if top + size > height - 16:
+                                return None
+                        return height if height < 250 and rows == int(name == "styles") else None
+                    heights.append(until(measured, 8))
+                assert heights[2] < heights[0] == heights[3] < heights[1], heights
+                report["lora_folder_heights"] = heights
+                menu("genstudio.loras.settings", {"path": "styles/fixture.safetensors"})
+                native_palette_checks(process.pid, "GenGate Studio", until, collapsed=False)
+                report["lora_windows_move_outside_studio"] = True
             shot("palette-loras.png")
             header=studio()["window"]["headerRect"]
             click([header[0],header[1],34,header[3]])

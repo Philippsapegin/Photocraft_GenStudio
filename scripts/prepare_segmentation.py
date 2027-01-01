@@ -26,6 +26,12 @@ def prepare(source, replace):
     anchor = 'fn object_selection(s: &mut Session, p: &Value) -> Result<Value> {'
     if 'gengate_segmentation::run(s,p,"object")' not in re.sub(r'\s+','',(engine/"smartselect_cmds.rs").read_text(encoding="utf-8")):
         replace(engine / "smartselect_cmds.rs", anchor, anchor + '\n    if p.get("aiSelect").and_then(Value::as_bool)==Some(true) { return crate::gengate_segmentation::run(s,p,"object"); }')
+    # The command schema is also the allow-list for automation parameters.
+    object_cmd = engine / "smartselect_cmds.rs"
+    spec = object_cmd.read_text(encoding="utf-8")
+    field = '"recordEmptyArea":bool=false'
+    if field in spec:
+        replace(object_cmd, field, field + ',"aiSelect":bool=false')
     anchor = '    let sample_all = p.get("sampleAllLayers").and_then(Value::as_bool).unwrap_or(false);'
     if 'gengate_segmentation::run(s,p,"background")' not in re.sub(r'\s+','',(engine/"cutout_cmds.rs").read_text(encoding="utf-8")):
         replace(engine / "cutout_cmds.rs", anchor, '    if s.prefs().gen_studio.segmentation.enabled {return crate::gengate_segmentation::run(s,p,"background");}\n' + anchor)
@@ -55,13 +61,24 @@ def prepare(source, replace):
         text=re.sub(r'pub const UI_SET_FIELDS: \[&str; (\d+)\] = \[',lambda m:f'pub const UI_SET_FIELDS: [&str; {int(m.group(1))+1}] = [\n    "objectAiSelect",',text,count=1)
         text=text.replace('struct ToolSet {','struct ToolSet {\n    object_ai_select: Option<bool>,',1)
         text=text.replace('            gradient_classic: bool_field(p, "gradientClassic")?,','            object_ai_select: bool_field(p, "objectAiSelect")?,\n            gradient_classic: bool_field(p, "gradientClassic")?,',1)
-        text=text.replace('        let gradient_before = app.ui.tool_options.clone();','        if let Some(enabled)=self.object_ai_select {app.ui.tool_options.object_ai_select=enabled;}\n        let gradient_before = app.ui.tool_options.clone();',1)
-        path.write_text(text,encoding="utf-8")
     elif 'let object_ai_select = bool_field' not in text:
         text=re.sub(r'pub const UI_SET_FIELDS: \[&str; (\d+)\] = \[',lambda m:f'pub const UI_SET_FIELDS: [&str; {int(m.group(1))+1}] = [\n    "objectAiSelect",',text,count=1)
         text=text.replace('                let gradient_classic = bool_field(p, "gradientClassic")?;', '                let object_ai_select = bool_field(p, "objectAiSelect")?;\n                let gradient_classic = bool_field(p, "gradientClassic")?;',1)
         text=text.replace('                let gradient_before = app.ui.tool_options.clone();','                if let Some(enabled)=object_ai_select {app.ui.tool_options.object_ai_select=enabled;}\n                let gradient_before = app.ui.tool_options.clone();',1)
         path.write_text(text,encoding="utf-8")
+    if 'object_ai_select: Option<bool>' in text:
+        # ToolSet::apply selects the tool before applying its options. The
+        # gradient snapshot moved into a separate function in 0.25.
+        if 'self.object_ai_select' not in text:
+            anchor = ('        self.apply_gradient_and_trace(app);' if 'self.apply_gradient_and_trace(app);' in text
+                      else '        let gradient_before = app.ui.tool_options.clone();')
+            if text.count(anchor) != 1:
+                raise ValueError('PhotoCraft Object Selection settings hook changed')
+            text = text.replace(anchor, '''        if let Some(enabled) = self.object_ai_select {
+            app.ui.tool_options.object_ai_select = enabled;
+        }
+''' + anchor)
+        path.write_text(text, encoding="utf-8")
     # Add the flag to Object Selection's reset alongside shared sampling options.
     path = ui / "tool_reset.rs"
     text = path.read_text(encoding="utf-8")

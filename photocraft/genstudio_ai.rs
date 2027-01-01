@@ -268,12 +268,108 @@ fn inspect(s:&mut Session,p:&Value)->Result<Value> {
     let layer=s.active().and_then(|st|st.doc.layer(id)).ok_or(EngineError::NoLayer(id))?;
     Ok(json!({"layer":id.0,"gallery":gallery(layer)?}))
 }
+
+fn expand(s: &mut Session, p: &Value) -> Result<Value> {
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let position = |name| p[name].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or_else(|| error("Invalid crop origin"));
+    let extent = |name| p[name].as_u64().and_then(|v| u32::try_from(v).ok()).ok_or_else(|| error("Invalid crop size"));
+    let (x, y, width, height) = (position("x")?, position("y")?, extent("width")?, extent("height")?);
+    let (right, bottom) = (i64::from(x) + i64::from(width), i64::from(y) + i64::from(height));
+    if x > 0 || y > 0 || right < i64::from(doc.size.width) || bottom < i64::from(doc.size.height)
+        || [x, y].contains(&i32::MIN) || right > i64::from(i32::MAX) || bottom > i64::from(i32::MAX)
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+        || (x, y, width, height) == (0, 0, doc.size.width, doc.size.height)
+    {
+        return Err(error("Extend all or part of the crop outside the existing canvas without cropping it (maximum 16 megapixels)"));
+    }
+    let rect = Rect::from_xywh(x, y, width, height);
+    let mask = FillMask { rect, bounds: rect, coverage: (rect.y0..rect.y1).flat_map(|py| {
+        let old = doc.bounds();
+        (rect.x0..rect.x1).map(move |px| if px < old.x0 || px >= old.x1 || py < old.y0 || py >= old.y1 {1.0} else {0.0})
+    }).collect() };
+    let settings = s.prefs().gen_studio.clone();
+    settings.validate().map_err(error)?;
+    let text = prompt(p)?;
+    let original_bounds = doc.bounds();
+    let destination = Rect::from_xywh(0, 0, width, height);
+    crate::jobs::run(s, "Generative Expand", true, move |ctx| {
+        let (image, hole) = input(&doc, &mask)?;
+        let (image, _) = crate::genstudio_edit::generate_prompt(&settings, &image, &hole, ctx, &text)?;
+        ctx.check()?;
+        let surface = native(&doc, &image, destination)?;
+        Ok((surface, mask.coverage))
+    }, move |s, (surface, coverage)| {
+        s.edit("Generative Expand", move |doc, active| {
+            if doc.bounds() != original_bounds { return Err(error("The canvas changed while expanding")); }
+            crate::image_cmds::crop_doc(doc, "genstudio.expand", rect, false, [0.0; 4])?;
+            let layer = generated_layer(doc, "Generative Expand", surface, destination, &coverage);
+            let top = doc.layers.last().map(|layer| layer.id);
+            let id = doc.insert_above(top, layer);
+            *active = Some(id);
+            Ok(json!({"layer": id.0, "width": width, "height": height}))
+        })
+    })
+}
+
+fn generated_layer(doc: &Document, name: &str, surface: Surface, rect: Rect, coverage: &[f32]) -> Layer {
+    let mut mask = LayerMask::hide_all();
+    mask.surface.write_region(rect, coverage);
+    let mut layer = Layer::raster(doc.next_layer_name(name), surface.format());
+    layer.content = LayerContent::Raster(surface);
+    layer.mask = Some(mask);
+    layer
+}
+
+fn harmonize(s: &mut Session, p: &Value) -> Result<Value> {
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let layer = layer_id(s, p)?;
+    let src = doc.layers.iter().find(|l| l.id == layer).filter(|l| !doc.is_background(l.id) && l.visible && l.surface().is_some())
+        .ok_or_else(|| error("Select a visible object on its own raster layer"))?;
+    if u64::from(doc.size.width) * u64::from(doc.size.height) > MAX_PIXELS { return Err(error("Harmonize supports canvases up to 16 megapixels")); }
+    let rect = doc.bounds();
+    let mut isolated = (*doc).clone();
+    isolated.layers = vec![src.clone()].into();
+    let settings = s.prefs().gen_studio.clone();
+    settings.validate().map_err(error)?;
+    const PROMPT: &str = "Match the foreground object's lighting, white balance, color and contrast to the surrounding scene. Keep its silhouette, position, surface detail, identity and lettering.";
+    crate::jobs::run(s, "Harmonize", true, move |ctx| {
+        let coverage: Vec<_> = photocraft_compose::render(&isolated, rect).px.iter().map(|pixel| pixel[3]).collect();
+        if !coverage.iter().any(|a| *a > 0.0) || !coverage.iter().any(|a| *a < 0.99) {
+            return Err(error("Harmonize needs a separated object with transparency or a layer mask"));
+        }
+        let mask = FillMask { rect, bounds: rect, coverage };
+        let (image, hole) = input(&doc, &mask)?;
+        let (image, _) = crate::genstudio_edit::generate_prompt(&settings, &image, &hole, ctx, PROMPT)?;
+        ctx.check()?;
+        let surface = native(&doc, &image, rect)?;
+        let png = photocraft_codecs::encode(&image, Format::Png, &EncodeOptions::default()).map_err(error)?;
+        if png.len() > MAX_GALLERY { return Err(error("The generated variant exceeds the gallery size limit")); }
+        Ok((surface, mask.coverage, png, preview(&image)?))
+    }, move |s, (surface, coverage, png, thumb)| {
+        s.edit("Harmonize", move |doc, active| {
+            if doc.bounds() != rect || doc.layer(layer).is_none() { return Err(error("The source layer or canvas changed")); }
+            let mut result = generated_layer(doc, "Harmonize", surface, rect, &coverage);
+            result.psd_blocks.push((key(b'V', 0), Arc::new(png)));
+            result.psd_blocks.push((key(b'T', 0), Arc::new(thumb)));
+            save_gallery(&mut result, &Gallery { prompt: PROMPT.into(), active: Some(0), variants: vec![Variant {
+                slot: 0, prompt: PROMPT.into(), rect: [rect.x0, rect.y0, rect.x1, rect.y1],
+            }], ..Gallery::default() })?;
+            doc.layer_mut(layer).ok_or(EngineError::NoLayer(layer))?.visible = false;
+            let id = doc.insert_above(Some(layer), result);
+            *active = Some(id);
+            Ok(json!({"layer": id.0}))
+        })
+    })
+}
+
 pub fn specs()->Vec<CommandSpec> {
     vec![
         CommandSpec {id:"edit.aiFill",label:LABEL,menu:&["Edit"],shortcut:None,params:r#"{"prompt"?:string}"#,enabled,run:create,journal:true},
         CommandSpec {id:"genstudio.ai.generate",label:"Generate AI Fill",menu:&[],shortcut:None,params:r#"{"layer"?:id,"prompt":string}"#,enabled:crate::commands::always,run:|s,p|crate::genstudio_queue::enqueue(s,&json!({"command":"genstudio.ai.generate","params":p})),journal:false},
         CommandSpec {id:"genstudio.ai.select",label:"Select AI Fill Variant",menu:&[],shortcut:None,params:r#"{"layer"?:id,"variant":u8}"#,enabled:crate::commands::always,run:select,journal:true},
         CommandSpec {id:"genstudio.ai.inspect",label:"AI Fill Variants",menu:&[],shortcut:None,params:r#"{"layer"?:id}"#,enabled:crate::commands::always,run:inspect,journal:false},
+        CommandSpec {id:"genstudio.expand",label:"Generative Expand",menu:&[],shortcut:None,params:r#"{"x":i32,"y":i32,"width":u32,"height":u32,"prompt"?:string}"#,enabled:crate::commands::always,run:expand,journal:false},
+        CommandSpec {id:"genstudio.harmonize",label:"Harmonize",menu:&[],shortcut:None,params:r#"{"layer"?:id}"#,enabled:crate::commands::always,run:harmonize,journal:false},
     ]
 }
 

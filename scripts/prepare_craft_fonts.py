@@ -34,7 +34,7 @@ NEW_FONTS = {'fonts/shippori-mincho/ShipporiMincho-Regular.ttf': '769b5269f0f9bc
 def prepare(host_version="0.24.4"):
     revision = REVISION if host_version in ("0.17.0", "0.18.0", "0.19.0", "0.20.1", "0.20.2", "0.21.0", "0.22.0", "0.23.1") else LEGACY_REVISION
     fonts = FONTS if host_version in ("0.17.0", "0.18.0", "0.19.0", "0.20.1", "0.20.2", "0.21.0", "0.22.0", "0.23.1") else LEGACY_FONTS
-    if host_version == "0.24.4":
+    if host_version in ("0.24.4", "0.24.6", "0.25.0"):
         revision, fonts = NEW_REVISION, NEW_FONTS
     base = "https://raw.githubusercontent.com/storytold/craft-fonts/" + revision + "/"
     destination = ROOT / ".runtime" / ("craft-fonts-" + revision[:12])
@@ -56,7 +56,7 @@ def prepare(host_version="0.24.4"):
         partial.replace(target)
         return target
 
-    manifest = fetch("fonts/manifest.txt", "49e53aea7c18b3d674fd2a89f0adfcf990cb8621e8aa071752a9ac7bc45a556e" if host_version == "0.24.4" else None)
+    manifest = fetch("fonts/manifest.txt", "49e53aea7c18b3d674fd2a89f0adfcf990cb8621e8aa071752a9ac7bc45a556e" if host_version in ("0.24.4", "0.24.6", "0.25.0") else None)
     seen = {}
     for line in manifest.read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.startswith("#"):
@@ -75,7 +75,7 @@ def prepare(host_version="0.24.4"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="ASCII JSON for PowerShell 5 path transport")
-    parser.add_argument("--host-version", default="0.24.4", choices=("0.12.0","0.15.1","0.16.0","0.17.0","0.18.0","0.19.0","0.20.1","0.20.2", "0.21.0", "0.22.0", "0.23.1", "0.24.4"))
+    parser.add_argument("--host-version", default="0.24.4", choices=("0.12.0","0.15.1","0.16.0","0.17.0","0.18.0","0.19.0","0.20.1","0.20.2", "0.21.0", "0.22.0", "0.23.1", "0.24.4", "0.24.6", "0.25.0"))
     args = parser.parse_args()
     path = str(prepare(args.host_version))
     print(json.dumps(path) if args.json else path, flush=True)

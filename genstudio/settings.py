@@ -28,9 +28,10 @@ def defaults():
     old = load_config()
     from .segmentation_models import DEFAULTS
     return {"segmentation": dict(DEFAULTS), "reduceEditResolution": False,
-            "model": MODEL, "textEncoder": "", "vae": "", "presets": {},
+            "model": MODEL, "textEncoder": "", "vae": "", "presets": {}, "userPresets": {}, "selectedPreset": "",
             "studioMode": "preset", "studioWorkflow": "", "fillWorkflow": "", "removeWorkflow": "",
             "engine": "comfy", "fillEngine": None, "removeEngine": None, "studioEngine": None,
+            "studioCloud": None, "gptImageModel": "", "googleImageModel": "",
             "studioWorkflowSource": "active", "comfyPythonStartup": "firstRequest",
             "comfyStartup": "firstRequest", "directStartup": "firstRequest",
             "comfyUrl": old["comfy_url"], "comfyDir": old.get("comfy_dir", ""),
@@ -63,6 +64,20 @@ def validate(value):
     if not isinstance(presets, dict) or presets.keys() - MODELS.keys():
         raise ValueError("Unknown model preset settings.")
     result["presets"] = {key: validate_components(item) for key, item in presets.items()}
+    user_presets = result["userPresets"]
+    if not isinstance(user_presets, dict) or len(user_presets) > 64:
+        raise ValueError("Invalid user preset library.")
+    preset_ids = {f"preset-{index}" for index in range(1, 65)}
+    for key, entry in user_presets.items():
+        if (key not in preset_ids or not isinstance(entry, dict)
+                or set(entry) != {"name", "family", "components"} or not isinstance(entry["name"], str)
+                or not entry["name"].strip() or len(entry["name"].encode()) > 96
+                or not isinstance(entry["family"], str) or entry["family"] not in MODELS):
+            raise ValueError("Invalid user preset.")
+    result["userPresets"] = {key: {**entry, "components": validate_components(entry["components"])} for key, entry in user_presets.items()}
+    selected = result["selectedPreset"]
+    if not isinstance(selected, str) or selected and (selected not in user_presets or user_presets[selected]["family"] != result["model"]):
+        raise ValueError("Choose an existing user preset for this model.")
     for key, item in result.items():
         if key in (tool + "Engine" for tool in TOOLS):
             if item is not None and item not in ENGINES:
@@ -72,7 +87,11 @@ def validate(value):
             if not isinstance(item, bool):
                 raise ValueError("Reduce edit resolution must be a checkbox value.")
             continue
-        if key in ("segmentation", "presets"):
+        if key == "studioCloud":
+            if item not in (None, "gptImage", "google"):
+                raise ValueError("Unknown Studio cloud provider.")
+            continue
+        if key in ("segmentation", "presets", "userPresets"):
             continue
         if not isinstance(item, str) or len(item) > 4096 or "\x00" in item:
             raise ValueError("Invalid engine setting: " + key)
@@ -126,6 +145,9 @@ def validate_components(value):
 
 
 def active_components(settings):
+    user_preset = settings.get("userPresets", {}).get(settings.get("selectedPreset", ""))
+    if user_preset and user_preset["family"] == settings["model"]:
+        return validate_components(user_preset["components"])
     presets = settings.get("presets", {})
     if presets:
         return validate_components(presets.get(settings["model"], {}))

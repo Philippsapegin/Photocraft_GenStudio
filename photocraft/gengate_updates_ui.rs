@@ -49,6 +49,8 @@ fn details(app:&mut PhotocraftApp,ui:&mut egui::Ui) {
 }
 
 pub fn photocraft_notice(app:&mut PhotocraftApp,ui:&mut egui::Ui) {
+    app.session.gen_studio.updates.poll();
+    if !matches!(app.session.gen_studio.updates.status, Status::Available { .. }) { return; }
     ui.add_space(8.0);
     ui.label("GenGate will verify the official PhotoCraft update and keep your engine, model folders and settings. Save your work, then close PhotoCraft when the update window asks.");
     details(app,ui);
